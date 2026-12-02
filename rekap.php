@@ -61,9 +61,11 @@ $tanggalInput = $today;
 $bulanInput   = $currentMonth;
 $tahunInput   = $currentYear;
 
-$startDate    = $today;
-$endDate      = $today;
-$labelPeriode = '';
+$startDate       = $today;
+$endDate         = $today;
+$labelPeriode    = '';
+$pdfPeriodeLabel = '';
+$pdfNamaFile     = 'Rekap_Catatan_Ojol_' . $periode . '.pdf';
 
 if ($periode === 'harian') {
     $rawTanggal = trim((string) ($_GET['tanggal'] ?? $today));
@@ -71,31 +73,38 @@ if ($periode === 'harian') {
     if ($dt && $dt->format('Y-m-d') === $rawTanggal) {
         $tanggalInput = $rawTanggal;
     }
-    $startDate    = $tanggalInput;
-    $endDate      = $tanggalInput;
-    $labelPeriode = 'Tanggal: ' . $formatTanggalId($tanggalInput, false);
+    $startDate       = $tanggalInput;
+    $endDate         = $tanggalInput;
+    $labelPeriode    = 'Tanggal: ' . $formatTanggalId($tanggalInput, false);
+    $pdfPeriodeLabel = 'Harian (' . $formatTanggalId($tanggalInput, true) . ')';
+    $pdfNamaFile     = 'Rekap_Catatan_Ojol_Harian_' . $tanggalInput . '.pdf';
 } elseif ($periode === 'mingguan') {
     $rawTanggal = trim((string) ($_GET['tanggal'] ?? $today));
     $dt = DateTime::createFromFormat('!Y-m-d', $rawTanggal);
     if ($dt && $dt->format('Y-m-d') === $rawTanggal) {
         $tanggalInput = $rawTanggal;
     }
-    $endDt     = DateTime::createFromFormat('!Y-m-d', $tanggalInput);
-    $startDt   = (clone $endDt)->modify('-6 days');
-    $startDate = $startDt->format('Y-m-d');
-    $endDate   = $endDt->format('Y-m-d');
-    $labelPeriode = 'Rentang 7 hari: ' . $formatTanggalId($startDate, true) . ' – ' . $formatTanggalId($endDate, true);
+    $endDt           = DateTime::createFromFormat('!Y-m-d', $tanggalInput);
+    $startDt         = (clone $endDt)->modify('-6 days');
+    $startDate       = $startDt->format('Y-m-d');
+    $endDate         = $endDt->format('Y-m-d');
+    $labelPeriode    = 'Rentang 7 hari: ' . $formatTanggalId($startDate, true) . ' – ' . $formatTanggalId($endDate, true);
+    $pdfPeriodeLabel = 'Mingguan (' . $formatTanggalId($startDate, true) . ' - ' . $formatTanggalId($endDate, true) . ')';
+    $pdfNamaFile     = 'Rekap_Catatan_Ojol_Mingguan_' . $startDate . '_sd_' . $endDate . '.pdf';
 } elseif ($periode === 'bulanan') {
     $rawBulan = trim((string) ($_GET['bulan'] ?? $currentMonth));
     $dt = DateTime::createFromFormat('!Y-m', $rawBulan);
     if ($dt && $dt->format('Y-m') === $rawBulan) {
         $bulanInput = $rawBulan;
     }
-    $bulanDt   = DateTime::createFromFormat('!Y-m', $bulanInput);
-    $startDate = $bulanDt->format('Y-m-01');
-    $endDate   = $bulanDt->format('Y-m-t');
-    $mIdx      = (int) $bulanDt->format('n');
-    $labelPeriode = 'Bulan: ' . ($bulanPenuh[$mIdx] ?? '') . ' ' . $bulanDt->format('Y');
+    $bulanDt         = DateTime::createFromFormat('!Y-m', $bulanInput);
+    $startDate       = $bulanDt->format('Y-m-01');
+    $endDate         = $bulanDt->format('Y-m-t');
+    $mIdx            = (int) $bulanDt->format('n');
+    $namaBulanLengkap = ($bulanPenuh[$mIdx] ?? '') . ' ' . $bulanDt->format('Y');
+    $labelPeriode    = 'Bulan: ' . $namaBulanLengkap;
+    $pdfPeriodeLabel = 'Bulanan (' . $namaBulanLengkap . ')';
+    $pdfNamaFile     = 'Rekap_Catatan_Ojol_Bulanan_' . $bulanInput . '.pdf';
 } else {
     $rawTahun = filter_var(
         $_GET['tahun'] ?? $currentYear,
@@ -105,9 +114,11 @@ if ($periode === 'harian') {
     if ($rawTahun !== false) {
         $tahunInput = (int) $rawTahun;
     }
-    $startDate    = sprintf('%04d-01-01', $tahunInput);
-    $endDate      = sprintf('%04d-12-31', $tahunInput);
-    $labelPeriode = 'Tahun: ' . $tahunInput;
+    $startDate       = sprintf('%04d-01-01', $tahunInput);
+    $endDate         = sprintf('%04d-12-31', $tahunInput);
+    $labelPeriode    = 'Tahun: ' . $tahunInput;
+    $pdfPeriodeLabel = 'Tahunan (' . $tahunInput . ')';
+    $pdfNamaFile     = 'Rekap_Catatan_Ojol_Tahunan_' . $tahunInput . '.pdf';
 }
 
 // =========================================================
@@ -373,6 +384,40 @@ $chartConfigJson = json_encode(
     JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
 );
 
+// Payload JSON aman untuk ekspor Laporan PDF (jsPDF + AutoTable)
+$pdfTransaksi = [];
+foreach ($daftarTransaksi as $trx) {
+    $catatanPdf = trim((string) ($trx['catatan'] ?? ''));
+    $pdfTransaksi[] = [
+        'tanggal'     => $formatTanggalId((string) $trx['tanggal'], true),
+        'kategori'    => (string) $trx['nama_kategori'],
+        'jenis'       => ($trx['jenis'] === 'pemasukan') ? 'Pemasukan' : 'Pengeluaran',
+        'metode'      => ($trx['metode_pembayaran'] === 'tunai') ? 'Tunai' : 'Non-Tunai',
+        'catatan'     => ($catatanPdf !== '') ? $catatanPdf : '-',
+        'nominal'     => (int) $trx['nominal'],
+        'isPemasukan' => ($trx['jenis'] === 'pemasukan'),
+    ];
+}
+
+$pdfPayload = [
+    'namaDriver'   => (string) ($_SESSION['user_nama'] ?? 'Driver'),
+    'periodeLabel' => $pdfPeriodeLabel,
+    'tanggalCetak' => $formatTanggalId($today, false) . ', ' . date('H:i') . ' WIB',
+    'namaFile'     => $pdfNamaFile,
+    'ringkasan'    => [
+        'totalPemasukan'      => $totalPemasukan,
+        'totalPengeluaran'    => $totalPengeluaran,
+        'pendapatanBersih'    => $pendapatanBersih,
+        'kasTunaiBersih'      => $kasTunaiBersih,
+        'saldoNonTunaiBersih' => $saldoNonTunaiBersih,
+    ],
+    'transaksi'    => $pdfTransaksi,
+];
+$pdfPayloadJson = json_encode(
+    $pdfPayload,
+    JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP
+);
+
 $page_title = 'Rekap & Analitik';
 require_once __DIR__ . '/komponen/header.php';
 ?>
@@ -491,11 +536,23 @@ require_once __DIR__ . '/komponen/header.php';
 
     <!-- 2. KARTU RINGKASAN PERIODE -->
     <section class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-3">
-        <div class="flex items-center justify-between">
-            <span class="text-xs font-semibold uppercase tracking-wider text-gray-500">Pendapatan Bersih</span>
-            <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-green-50 text-green-700 border border-green-100">
-                <?= e($tabList[$periode]) ?>
-            </span>
+        <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0">
+                <span class="text-xs font-semibold uppercase tracking-wider text-gray-500">Pendapatan Bersih</span>
+                <span class="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-green-50 text-green-700 border border-green-100 shrink-0">
+                    <?= e($tabList[$periode]) ?>
+                </span>
+            </div>
+            <button
+                type="button"
+                id="btn-unduh-pdf"
+                class="inline-flex items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 active:bg-red-800 text-white text-xs font-semibold px-3 py-2 shadow-sm transition shrink-0"
+            >
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 14.25v-2.625a3.375 3.375 0 00-3.375-3.375h-1.5A1.125 1.125 0 0113.5 7.125v-1.5a3.375 3.375 0 00-3.375-3.375H8.25m.75 12l3 3m0 0l3-3m-3 3v-6m-1.5-9H5.625c-.621 0-1.125.504-1.125 1.125v17.25c0 .621.504 1.125 1.125 1.125h12.75c.621 0 1.125-.504 1.125-1.125V11.25a9 9 0 00-9-9z" />
+                </svg>
+                <span>Unduh PDF</span>
+            </button>
         </div>
 
         <p class="text-2xl font-extrabold tracking-tight <?= $pendapatanBersih < 0 ? 'text-red-600' : 'text-gray-900' ?>">
@@ -816,6 +873,199 @@ require_once __DIR__ . '/komponen/header.php';
                 }
             });
         }
+    })();
+</script>
+
+<!-- jsPDF & jsPDF-AutoTable CDN untuk Unduh Laporan PDF -->
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<script>
+    (function () {
+        var btnPdf = document.getElementById('btn-unduh-pdf');
+        if (!btnPdf) return;
+
+        var pdfData = <?= $pdfPayloadJson ?>;
+
+        function formatRupiahPdf(angka) {
+            var val = Number(angka) || 0;
+            var prefix = val < 0 ? '-Rp ' : 'Rp ';
+            return prefix + Math.abs(Math.round(val)).toLocaleString('id-ID');
+        }
+
+        btnPdf.addEventListener('click', function () {
+            if (!window.jspdf || !window.jspdf.jsPDF) {
+                alert('Gagal memuat library PDF. Pastikan koneksi internet aktif lalu coba lagi.');
+                return;
+            }
+
+            const { jsPDF } = window.jspdf;
+            var doc = new jsPDF({
+                orientation: 'portrait',
+                unit: 'mm',
+                format: 'a4'
+            });
+
+            var pageWidth = doc.internal.pageSize.getWidth();
+            var marginX = 14;
+
+            // Header Laporan
+            doc.setFillColor(22, 163, 74);
+            doc.rect(0, 0, pageWidth, 6, 'F');
+
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(15);
+            doc.setTextColor(22, 163, 74);
+            doc.text('LAPORAN KEUANGAN - CATATAN OJOL', marginX, 18);
+
+            doc.setDrawColor(229, 231, 235);
+            doc.setLineWidth(0.4);
+            doc.line(marginX, 22, pageWidth - marginX, 22);
+
+            // Informasi Driver & Periode
+            doc.setFontSize(10);
+            doc.setTextColor(55, 65, 81);
+
+            doc.setFont('helvetica', 'bold');
+            doc.text('Nama Driver', marginX, 29);
+            doc.text('Periode', marginX, 35);
+            doc.text('Tanggal Cetak', marginX, 41);
+
+            doc.setFont('helvetica', 'normal');
+            doc.text(': ' + String(pdfData.namaDriver || '-'), marginX + 30, 29);
+            doc.text(': ' + String(pdfData.periodeLabel || '-'), marginX + 30, 35);
+            doc.text(': ' + String(pdfData.tanggalCetak || '-'), marginX + 30, 41);
+
+            // Bagian 1: Tabel Ringkasan Keuangan
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(11);
+            doc.setTextColor(17, 24, 39);
+            doc.text('Ringkasan Keuangan', marginX, 51);
+
+            var r = pdfData.ringkasan || {};
+            var summaryBody = [
+                ['Total Pemasukan', formatRupiahPdf(r.totalPemasukan)],
+                ['Total Pengeluaran', formatRupiahPdf(r.totalPengeluaran)],
+                ['Pendapatan Bersih (Masuk - Keluar)', formatRupiahPdf(r.pendapatanBersih)],
+                ['Kas Tunai Bersih', formatRupiahPdf(r.kasTunaiBersih)],
+                ['Saldo Non-Tunai Bersih', formatRupiahPdf(r.saldoNonTunaiBersih)]
+            ];
+
+            doc.autoTable({
+                startY: 54,
+                margin: { left: marginX, right: marginX },
+                head: [['Keterangan', 'Nominal']],
+                body: summaryBody,
+                theme: 'grid',
+                headStyles: {
+                    fillColor: [22, 163, 74],
+                    textColor: [255, 255, 255],
+                    fontStyle: 'bold',
+                    fontSize: 9.5
+                },
+                styles: {
+                    font: 'helvetica',
+                    fontSize: 9.5,
+                    cellPadding: 3,
+                    textColor: [31, 41, 55]
+                },
+                columnStyles: {
+                    0: { cellWidth: 118 },
+                    1: { halign: 'right', fontStyle: 'bold' }
+                },
+                didParseCell: function (hookData) {
+                    if (hookData.section === 'body' && hookData.row.index === 2) {
+                        hookData.cell.styles.fillColor = [240, 253, 244];
+                        hookData.cell.styles.fontStyle = 'bold';
+                    }
+                }
+            });
+
+            // Bagian 2: Tabel Rincian Transaksi
+            var nextY = (doc.lastAutoTable ? doc.lastAutoTable.finalY : 100) + 10;
+            doc.setFont('helvetica', 'bold');
+            doc.setFontSize(11);
+            doc.setTextColor(17, 24, 39);
+            doc.text('Rincian Transaksi', marginX, nextY);
+
+            var trxRows = [];
+            if (Array.isArray(pdfData.transaksi) && pdfData.transaksi.length > 0) {
+                pdfData.transaksi.forEach(function (item, idx) {
+                    var tanda = item.isPemasukan ? '+' : '-';
+                    trxRows.push([
+                        String(idx + 1),
+                        String(item.tanggal || '-'),
+                        String(item.kategori || '-'),
+                        String(item.jenis || '-'),
+                        String(item.metode || '-'),
+                        String(item.catatan || '-'),
+                        tanda + formatRupiahPdf(item.nominal)
+                    ]);
+                });
+            } else {
+                trxRows.push([
+                    {
+                        content: 'Belum ada catatan transaksi pada periode ini',
+                        colSpan: 7,
+                        styles: {
+                            halign: 'center',
+                            fontStyle: 'italic',
+                            textColor: [107, 114, 128]
+                        }
+                    }
+                ]);
+            }
+
+            doc.autoTable({
+                startY: nextY + 3,
+                margin: { left: marginX, right: marginX, bottom: 18 },
+                head: [['No', 'Tanggal', 'Kategori', 'Jenis', 'Metode', 'Catatan', 'Nominal']],
+                body: trxRows,
+                theme: 'striped',
+                headStyles: {
+                    fillColor: [31, 41, 55],
+                    textColor: [255, 255, 255],
+                    fontStyle: 'bold',
+                    fontSize: 8.5
+                },
+                styles: {
+                    font: 'helvetica',
+                    fontSize: 8.5,
+                    cellPadding: 2.5,
+                    overflow: 'linebreak',
+                    textColor: [31, 41, 55]
+                },
+                columnStyles: {
+                    0: { cellWidth: 10, halign: 'center' },
+                    1: { cellWidth: 23 },
+                    2: { cellWidth: 28 },
+                    3: { cellWidth: 22 },
+                    4: { cellWidth: 20 },
+                    5: { cellWidth: 47 },
+                    6: { cellWidth: 32, halign: 'right', fontStyle: 'bold' }
+                },
+                didParseCell: function (hookData) {
+                    if (
+                        hookData.section === 'body' &&
+                        hookData.column.index === 6 &&
+                        Array.isArray(pdfData.transaksi) &&
+                        pdfData.transaksi[hookData.row.index]
+                    ) {
+                        var isMasuk = pdfData.transaksi[hookData.row.index].isPemasukan;
+                        hookData.cell.styles.textColor = isMasuk ? [22, 163, 74] : [220, 38, 38];
+                    }
+                },
+                didDrawPage: function (pageData) {
+                    var pageHeight = doc.internal.pageSize.getHeight();
+                    doc.setFont('helvetica', 'normal');
+                    doc.setFontSize(8);
+                    doc.setTextColor(156, 163, 175);
+                    doc.text('Dicetak dari aplikasi CATATAN OJOL', marginX, pageHeight - 8);
+                    doc.text('Halaman ' + pageData.pageNumber, pageWidth - marginX, pageHeight - 8, { align: 'right' });
+                }
+            });
+
+            doc.save(String(pdfData.namaFile || 'Rekap_Catatan_Ojol.pdf'));
+        });
     })();
 </script>
 
