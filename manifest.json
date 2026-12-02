@@ -1,0 +1,12 @@
+{
+  "name": "CATATAN OJOL",
+  "short_name": "CATATAN OJOL",
+  "description": "Aplikasi pencatatan keuangan harian untuk driver ojek online.",
+  "start_url": "./index.php",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "theme_color": "#16a34a",
+  "background_color": "#f9fafb",
+  "icons": []
+}
