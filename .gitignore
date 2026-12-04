@@ -1,0 +1,6 @@
+# API keys & konfigurasi rahasia lokal (JANGAN di-commit ke Git)
+config/secret.php
+
+# File sistem lokal
+.DS_Store
+Thumbs.db

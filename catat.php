@@ -69,6 +69,51 @@ require_once __DIR__ . '/komponen/header.php';
         </div>
     <?php endif; ?>
 
+    <!-- Kartu Scan Struk Otomatis (AI) -->
+    <section class="bg-white rounded-2xl shadow-md border border-gray-100 p-4 space-y-3">
+        <input type="file" id="input-struk" accept="image/*" class="hidden">
+        <button
+            type="button"
+            id="btn-scan-struk"
+            class="w-full rounded-xl bg-emerald-50/70 hover:bg-green-100 border border-dashed border-emerald-200 px-4 py-3 text-left transition flex items-center justify-between gap-3"
+        >
+            <div class="flex items-center gap-3 min-w-0">
+                <span class="w-10 h-10 rounded-xl bg-green-600 text-white flex items-center justify-center shrink-0 shadow-sm">
+                    <svg id="icon-scan-camera" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M6.827 6.175A2.31 2.31 0 015.186 7.23c-.38.054-.757.112-1.134.175C2.999 7.58 2.25 8.507 2.25 9.574V18a2.25 2.25 0 002.25 2.25h15A2.25 2.25 0 0021.75 18V9.574c0-1.067-.75-1.994-1.802-2.169a47.865 47.865 0 00-1.134-.175 2.31 2.31 0 01-1.64-1.055l-.822-1.316a2.192 2.192 0 00-1.736-1.039 48.774 48.774 0 00-5.232 0 2.192 2.192 0 00-1.736 1.039l-.821 1.316z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M16.5 12.75a4.5 4.5 0 11-9 0 4.5 4.5 0 019 0zM18.75 10.5h.008v.008h-.008V10.5z" />
+                    </svg>
+                    <svg id="icon-scan-spinner" xmlns="http://www.w3.org/2000/svg" class="w-5 h-5 animate-spin hidden" fill="none" viewBox="0 0 24 24">
+                        <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+                        <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path>
+                    </svg>
+                </span>
+                <div class="min-w-0">
+                    <p id="scan-btn-title" class="text-sm font-bold text-emerald-900 truncate">Scan Struk Otomatis (AI)</p>
+                    <p id="scan-btn-sub" class="text-xs text-emerald-700 truncate mt-0.5">Foto/unggah struk pengeluaran untuk isi otomatis</p>
+                </div>
+            </div>
+            <span class="text-xs font-bold text-green-700 bg-white border border-green-200 px-2.5 py-1 rounded-lg shrink-0">
+                Scan
+            </span>
+        </button>
+
+        <!-- Notifikasi Hasil Scan Struk -->
+        <div id="scan-alert-success" class="hidden rounded-xl bg-green-50 border border-green-200 p-3 text-xs text-green-800 flex items-start gap-2" role="status">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-green-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span id="scan-alert-success-text">Struk berhasil dibaca! Silakan cek kembali angka &amp; kategori sebelum klik Simpan.</span>
+        </div>
+
+        <div id="scan-alert-error" class="hidden rounded-xl bg-red-50 border border-red-200 p-3 text-xs text-red-700 flex items-start gap-2" role="alert">
+            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-red-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+            </svg>
+            <span id="scan-alert-error-text"></span>
+        </div>
+    </section>
+
     <!-- Kartu Form Catat -->
     <section class="bg-white rounded-2xl shadow-md border border-gray-100 p-5">
         <form method="POST" action="proses/simpan_transaksi.php" class="space-y-5" id="form-transaksi">
@@ -247,8 +292,23 @@ require_once __DIR__ . '/komponen/header.php';
         var inputCategoryId = document.getElementById('category_id');
         var inputMetode     = document.getElementById('metode_pembayaran');
         var inputNominal    = document.getElementById('nominal');
+        var inputTanggal    = document.getElementById('tanggal');
         var inputCatatan    = document.getElementById('catatan');
+        var inputCsrf       = document.querySelector('#form-transaksi input[name="csrf_token"]');
         var btnSubmit       = document.getElementById('btn-submit');
+
+        function selectMetode(val) {
+            var metodeVal = (val === 'non_tunai') ? 'non_tunai' : 'tunai';
+            inputMetode.value = metodeVal;
+
+            document.querySelectorAll('[data-metode-btn]').forEach(function (item) {
+                if (item.getAttribute('data-metode-btn') === metodeVal) {
+                    item.className = 'metode-btn py-3.5 px-4 rounded-xl border border-green-600 bg-green-50 text-green-700 ring-2 ring-green-600/20 font-semibold text-sm transition flex items-center justify-center gap-2';
+                } else {
+                    item.className = 'metode-btn py-3.5 px-4 rounded-xl border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 font-semibold text-sm transition flex items-center justify-center gap-2';
+                }
+            });
+        }
 
         function selectCategoryButton(btn) {
             if (!btn) return;
@@ -323,16 +383,7 @@ require_once __DIR__ . '/komponen/header.php';
 
         document.querySelectorAll('[data-metode-btn]').forEach(function (btn) {
             btn.addEventListener('click', function () {
-                var val = btn.getAttribute('data-metode-btn');
-                inputMetode.value = val;
-
-                document.querySelectorAll('[data-metode-btn]').forEach(function (item) {
-                    if (item.getAttribute('data-metode-btn') === val) {
-                        item.className = 'metode-btn py-3.5 px-4 rounded-xl border border-green-600 bg-green-50 text-green-700 ring-2 ring-green-600/20 font-semibold text-sm transition flex items-center justify-center gap-2';
-                    } else {
-                        item.className = 'metode-btn py-3.5 px-4 rounded-xl border border-gray-200 bg-white text-gray-700 hover:bg-gray-50 font-semibold text-sm transition flex items-center justify-center gap-2';
-                    }
-                });
+                selectMetode(btn.getAttribute('data-metode-btn'));
             });
         });
 
@@ -343,6 +394,200 @@ require_once __DIR__ . '/komponen/header.php';
                 }
             });
         });
+
+        // =========================================================
+        // FITUR SCAN STRUK OTOMATIS (AI) + KOMPRESI CANVAS
+        // =========================================================
+        var btnScan           = document.getElementById('btn-scan-struk');
+        var inputStruk        = document.getElementById('input-struk');
+        var iconCamera        = document.getElementById('icon-scan-camera');
+        var iconSpinner       = document.getElementById('icon-scan-spinner');
+        var scanBtnTitle      = document.getElementById('scan-btn-title');
+        var scanBtnSub        = document.getElementById('scan-btn-sub');
+        var alertSuccessBox   = document.getElementById('scan-alert-success');
+        var alertErrorBox     = document.getElementById('scan-alert-error');
+        var alertErrorText    = document.getElementById('scan-alert-error-text');
+
+        function setScanLoading(isLoading) {
+            if (!btnScan) return;
+            btnScan.disabled = isLoading;
+            btnScan.classList.toggle('opacity-70', isLoading);
+            btnScan.classList.toggle('cursor-wait', isLoading);
+
+            if (iconCamera) iconCamera.classList.toggle('hidden', isLoading);
+            if (iconSpinner) iconSpinner.classList.toggle('hidden', !isLoading);
+            if (scanBtnTitle) scanBtnTitle.textContent = isLoading ? 'Membaca struk...' : 'Scan Struk Otomatis (AI)';
+            if (scanBtnSub) scanBtnSub.textContent = isLoading
+                ? 'Sedang menganalisis foto struk dengan Gemini AI'
+                : 'Foto/unggah struk pengeluaran untuk isi otomatis';
+        }
+
+        function hideScanAlerts() {
+            if (alertSuccessBox) alertSuccessBox.classList.add('hidden');
+            if (alertErrorBox) alertErrorBox.classList.add('hidden');
+        }
+
+        function showScanError(msg) {
+            hideScanAlerts();
+            if (alertErrorText) alertErrorText.textContent = msg;
+            if (alertErrorBox) alertErrorBox.classList.remove('hidden');
+        }
+
+        function showScanSuccess() {
+            hideScanAlerts();
+            if (alertSuccessBox) alertSuccessBox.classList.remove('hidden');
+        }
+
+        function compressImageFile(file, maxDim, quality) {
+            return new Promise(function (resolve, reject) {
+                var objectUrl = URL.createObjectURL(file);
+                var img = new Image();
+
+                img.onload = function () {
+                    URL.revokeObjectURL(objectUrl);
+
+                    var width  = img.naturalWidth || img.width;
+                    var height = img.naturalHeight || img.height;
+
+                    if (width > maxDim || height > maxDim) {
+                        if (width >= height) {
+                            height = Math.round((height * maxDim) / width);
+                            width  = maxDim;
+                        } else {
+                            width  = Math.round((width * maxDim) / height);
+                            height = maxDim;
+                        }
+                    }
+
+                    var canvas = document.createElement('canvas');
+                    canvas.width  = width;
+                    canvas.height = height;
+
+                    var ctx = canvas.getContext('2d');
+                    if (!ctx) {
+                        resolve(file);
+                        return;
+                    }
+
+                    // Isi latar putih agar gambar PNG transparan tetap terbaca jelas sebagai JPEG
+                    ctx.fillStyle = '#ffffff';
+                    ctx.fillRect(0, 0, width, height);
+                    ctx.drawImage(img, 0, 0, width, height);
+
+                    canvas.toBlob(
+                        function (blob) {
+                            if (blob) {
+                                resolve(blob);
+                            } else {
+                                reject(new Error('Gagal mengompresi gambar struk.'));
+                            }
+                        },
+                        'image/jpeg',
+                        quality
+                    );
+                };
+
+                img.onerror = function () {
+                    URL.revokeObjectURL(objectUrl);
+                    reject(new Error('File yang dipilih bukan gambar yang valid.'));
+                };
+
+                img.src = objectUrl;
+            });
+        }
+
+        if (btnScan && inputStruk) {
+            btnScan.addEventListener('click', function () {
+                inputStruk.click();
+            });
+
+            inputStruk.addEventListener('change', function () {
+                var file = inputStruk.files && inputStruk.files[0];
+                if (!file) return;
+
+                if (file.type && file.type.indexOf('image/') !== 0) {
+                    showScanError('Mohon pilih file berupa foto atau gambar struk (JPG/PNG/WEBP).');
+                    inputStruk.value = '';
+                    return;
+                }
+
+                hideScanAlerts();
+                setScanLoading(true);
+
+                compressImageFile(file, 1024, 0.75)
+                    .then(function (compressedBlob) {
+                        var formData = new FormData();
+                        formData.append('struk', compressedBlob, 'struk.jpg');
+                        if (inputCsrf) {
+                            formData.append('csrf_token', inputCsrf.value);
+                        }
+
+                        return fetch('proses/scan_struk.php', {
+                            method: 'POST',
+                            body: formData
+                        });
+                    })
+                    .then(function (response) {
+                        return response.text().then(function (txt) {
+                            var json = null;
+                            try {
+                                json = JSON.parse(txt);
+                            } catch (e) {
+                                throw new Error('Respon server tidak valid. Pastikan sesi login Anda masih aktif.');
+                            }
+                            if (!response.ok || !json || json.status !== 'ok') {
+                                throw new Error((json && json.message) ? json.message : 'Gagal membaca struk. Silakan coba lagi.');
+                            }
+                            return json;
+                        });
+                    })
+                    .then(function (result) {
+                        var data = result.data || {};
+
+                        // 1. Pindah otomatis ke tab Pengeluaran
+                        switchTab('pengeluaran');
+
+                        // 2. Pilih kartu kategori sesuai category_id
+                        if (data.category_id) {
+                            var targetCatBtn = groupPengeluaran.querySelector(
+                                '[data-category-btn][data-id="' + String(data.category_id) + '"]'
+                            );
+                            if (targetCatBtn) {
+                                selectCategoryButton(targetCatBtn);
+                            }
+                        }
+
+                        // 3. Isi nominal jika > 0
+                        if (inputNominal && Number(data.nominal) > 0) {
+                            inputNominal.value = String(Math.round(Number(data.nominal)));
+                        }
+
+                        // 4. Pilih metode pembayaran
+                        if (data.metode_pembayaran) {
+                            selectMetode(data.metode_pembayaran);
+                        }
+
+                        // 5. Isi tanggal jika terbaca
+                        if (inputTanggal && data.tanggal) {
+                            inputTanggal.value = String(data.tanggal);
+                        }
+
+                        // 6. Isi catatan jika ada
+                        if (inputCatatan && typeof data.catatan === 'string' && data.catatan.trim() !== '') {
+                            inputCatatan.value = data.catatan.trim();
+                        }
+
+                        showScanSuccess();
+                    })
+                    .catch(function (err) {
+                        showScanError((err && err.message) ? err.message : 'Terjadi kesalahan saat memindai struk.');
+                    })
+                    .finally(function () {
+                        setScanLoading(false);
+                        inputStruk.value = '';
+                    });
+            });
+        }
     })();
 </script>
 
