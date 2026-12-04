@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../auth/cek_login.php';
+require_role(['driver']);
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
     header('Location: ../catat.php');

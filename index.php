@@ -1,9 +1,11 @@
 <?php
 require_once __DIR__ . '/auth/cek_login.php';
+require_role(['driver', 'pasangan']);
 
-$userId   = (int) $_SESSION['user_id'];
-$userNama = (string) ($_SESSION['user_nama'] ?? 'Driver');
-$hariIni  = date('Y-m-d');
+$isPasangan   = (($_SESSION['user_role'] ?? '') === 'pasangan');
+$targetUserId = get_effective_driver_id();
+$userNama     = (string) ($_SESSION['user_nama'] ?? 'Driver');
+$hariIni      = date('Y-m-d');
 
 // Format tanggal Indonesia rapi (tanpa bergantung pada locale server)
 $daftarHari = [
@@ -58,90 +60,119 @@ if (!empty($_SESSION['flash_error'])) {
     unset($_SESSION['flash_error']);
 }
 
-// 1. Ambil target_harian terbaru (dan sinkronkan nama) dari tabel users
-$stmtUser = $pdo->prepare('SELECT nama, target_harian FROM users WHERE id = :user_id LIMIT 1');
-$stmtUser->execute([':user_id' => $userId]);
-$userRow = $stmtUser->fetch();
+// 1. Cek tautan driver (untuk mode pasangan) & ambil target_harian terbaru
+$belumTertaut       = false;
+$namaDriverDipantau = '';
+$targetHarian       = 150000;
 
-if ($userRow) {
-    $userNama     = (string) $userRow['nama'];
-    $_SESSION['user_nama'] = $userNama;
-    $targetHarian = (int) ($userRow['target_harian'] ?? 150000);
-} else {
-    $targetHarian = 150000;
-}
+if ($isPasangan) {
+    if ($targetUserId > 0) {
+        $stmtDriver = $pdo->prepare(
+            "SELECT id, nama, target_harian FROM users WHERE id = :id AND role = 'driver' LIMIT 1"
+        );
+        $stmtDriver->execute([':id' => $targetUserId]);
+        $driverRow = $stmtDriver->fetch();
 
-// 2. Hitung ringkasan keuangan hari ini dengan COALESCE(SUM(...), 0)
-$stmtRingkasan = $pdo->prepare(
-    "SELECT
-        COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' THEN t.nominal ELSE 0 END), 0) AS total_pemasukan,
-        COALESCE(SUM(CASE WHEN c.jenis = 'pengeluaran' THEN t.nominal ELSE 0 END), 0) AS total_pengeluaran,
-        COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' AND t.metode_pembayaran = 'tunai' THEN t.nominal ELSE 0 END), 0) AS pemasukan_tunai,
-        COALESCE(SUM(CASE WHEN c.jenis = 'pengeluaran' AND t.metode_pembayaran = 'tunai' THEN t.nominal ELSE 0 END), 0) AS pengeluaran_tunai,
-        COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' AND t.metode_pembayaran = 'non_tunai' THEN t.nominal ELSE 0 END), 0) AS pemasukan_non_tunai,
-        COALESCE(SUM(CASE WHEN c.jenis = 'pengeluaran' AND t.metode_pembayaran = 'non_tunai' THEN t.nominal ELSE 0 END), 0) AS pengeluaran_non_tunai
-     FROM transactions t
-     INNER JOIN categories c ON t.category_id = c.id
-     WHERE t.user_id = :user_id
-       AND t.tanggal = :tanggal"
-);
-$stmtRingkasan->execute([
-    ':user_id' => $userId,
-    ':tanggal' => $hariIni,
-]);
-$ringkasan = $stmtRingkasan->fetch();
-
-$totalPemasukan        = (int) ($ringkasan['total_pemasukan'] ?? 0);
-$totalPengeluaran      = (int) ($ringkasan['total_pengeluaran'] ?? 0);
-$pendapatanBersih      = $totalPemasukan - $totalPengeluaran;
-$pemasukanTunai        = (int) ($ringkasan['pemasukan_tunai'] ?? 0);
-$pengeluaranTunai      = (int) ($ringkasan['pengeluaran_tunai'] ?? 0);
-$kasTunaiBersih        = $pemasukanTunai - $pengeluaranTunai;
-$pemasukanNonTunai     = (int) ($ringkasan['pemasukan_non_tunai'] ?? 0);
-$pengeluaranNonTunai   = (int) ($ringkasan['pengeluaran_non_tunai'] ?? 0);
-$saldoNonTunaiBersih   = $pemasukanNonTunai - $pengeluaranNonTunai;
-
-// 3. Hitung progres target harian (aman dari division by zero & nilai negatif)
-$targetTercapai = false;
-$persenBar      = 0.0;
-$persenTampil   = 0;
-
-if ($targetHarian > 0) {
-    $persenAsli = ($pendapatanBersih / $targetHarian) * 100;
-    $persenBar  = max(0.0, min(100.0, round($persenAsli, 1)));
-
-    if ($pendapatanBersih >= $targetHarian) {
-        $targetTercapai = true;
-        $persenTampil   = (int) round($persenAsli);
-    } elseif ($pendapatanBersih > 0) {
-        $persenTampil = min(99, (int) floor($persenAsli));
+        if ($driverRow) {
+            $namaDriverDipantau = (string) $driverRow['nama'];
+            $targetHarian       = (int) ($driverRow['target_harian'] ?? 150000);
+        } else {
+            $belumTertaut = true;
+        }
     } else {
-        $persenTampil = 0;
+        $belumTertaut = true;
+    }
+} else {
+    $stmtUser = $pdo->prepare('SELECT nama, target_harian FROM users WHERE id = :user_id LIMIT 1');
+    $stmtUser->execute([':user_id' => $targetUserId]);
+    $userRow = $stmtUser->fetch();
+
+    if ($userRow) {
+        $userNama              = (string) $userRow['nama'];
+        $_SESSION['user_nama'] = $userNama;
+        $targetHarian          = (int) ($userRow['target_harian'] ?? 150000);
     }
 }
 
-// 4. Ambil 5 transaksi terakhir hari ini
-$stmtTransaksi = $pdo->prepare(
-    'SELECT
-        t.id,
-        t.metode_pembayaran,
-        t.nominal,
-        t.catatan,
-        t.created_at,
-        c.nama_kategori,
-        c.jenis
-     FROM transactions t
-     INNER JOIN categories c ON t.category_id = c.id
-     WHERE t.user_id = :user_id
-       AND t.tanggal = :tanggal
-     ORDER BY t.id DESC
-     LIMIT 5'
-);
-$stmtTransaksi->execute([
-    ':user_id' => $userId,
-    ':tanggal' => $hariIni,
-]);
-$transaksiHariIni = $stmtTransaksi->fetchAll();
+$totalPemasukan      = 0;
+$totalPengeluaran    = 0;
+$pendapatanBersih    = 0;
+$kasTunaiBersih      = 0;
+$saldoNonTunaiBersih = 0;
+$targetTercapai      = false;
+$persenBar           = 0.0;
+$persenTampil        = 0;
+$transaksiHariIni    = [];
+
+if (!$belumTertaut) {
+    // 2. Hitung ringkasan keuangan hari ini dengan COALESCE(SUM(...), 0)
+    $stmtRingkasan = $pdo->prepare(
+        "SELECT
+            COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' THEN t.nominal ELSE 0 END), 0) AS total_pemasukan,
+            COALESCE(SUM(CASE WHEN c.jenis = 'pengeluaran' THEN t.nominal ELSE 0 END), 0) AS total_pengeluaran,
+            COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' AND t.metode_pembayaran = 'tunai' THEN t.nominal ELSE 0 END), 0) AS pemasukan_tunai,
+            COALESCE(SUM(CASE WHEN c.jenis = 'pengeluaran' AND t.metode_pembayaran = 'tunai' THEN t.nominal ELSE 0 END), 0) AS pengeluaran_tunai,
+            COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' AND t.metode_pembayaran = 'non_tunai' THEN t.nominal ELSE 0 END), 0) AS pemasukan_non_tunai,
+            COALESCE(SUM(CASE WHEN c.jenis = 'pengeluaran' AND t.metode_pembayaran = 'non_tunai' THEN t.nominal ELSE 0 END), 0) AS pengeluaran_non_tunai
+         FROM transactions t
+         INNER JOIN categories c ON t.category_id = c.id
+         WHERE t.user_id = :user_id
+           AND t.tanggal = :tanggal"
+    );
+    $stmtRingkasan->execute([
+        ':user_id' => $targetUserId,
+        ':tanggal' => $hariIni,
+    ]);
+    $ringkasan = $stmtRingkasan->fetch();
+
+    $totalPemasukan      = (int) ($ringkasan['total_pemasukan'] ?? 0);
+    $totalPengeluaran    = (int) ($ringkasan['total_pengeluaran'] ?? 0);
+    $pendapatanBersih    = $totalPemasukan - $totalPengeluaran;
+    $pemasukanTunai      = (int) ($ringkasan['pemasukan_tunai'] ?? 0);
+    $pengeluaranTunai    = (int) ($ringkasan['pengeluaran_tunai'] ?? 0);
+    $kasTunaiBersih      = $pemasukanTunai - $pengeluaranTunai;
+    $pemasukanNonTunai   = (int) ($ringkasan['pemasukan_non_tunai'] ?? 0);
+    $pengeluaranNonTunai = (int) ($ringkasan['pengeluaran_non_tunai'] ?? 0);
+    $saldoNonTunaiBersih = $pemasukanNonTunai - $pengeluaranNonTunai;
+
+    // 3. Hitung progres target harian (aman dari division by zero & nilai negatif)
+    if ($targetHarian > 0) {
+        $persenAsli = ($pendapatanBersih / $targetHarian) * 100;
+        $persenBar  = max(0.0, min(100.0, round($persenAsli, 1)));
+
+        if ($pendapatanBersih >= $targetHarian) {
+            $targetTercapai = true;
+            $persenTampil   = (int) round($persenAsli);
+        } elseif ($pendapatanBersih > 0) {
+            $persenTampil = min(99, (int) floor($persenAsli));
+        } else {
+            $persenTampil = 0;
+        }
+    }
+
+    // 4. Ambil 5 transaksi terakhir hari ini
+    $stmtTransaksi = $pdo->prepare(
+        'SELECT
+            t.id,
+            t.metode_pembayaran,
+            t.nominal,
+            t.catatan,
+            t.created_at,
+            c.nama_kategori,
+            c.jenis
+         FROM transactions t
+         INNER JOIN categories c ON t.category_id = c.id
+         WHERE t.user_id = :user_id
+           AND t.tanggal = :tanggal
+         ORDER BY t.id DESC
+         LIMIT 5'
+    );
+    $stmtTransaksi->execute([
+        ':user_id' => $targetUserId,
+        ':tanggal' => $hariIni,
+    ]);
+    $transaksiHariIni = $stmtTransaksi->fetchAll();
+}
 
 // Inisial avatar
 $inisialNama = strtoupper(substr(trim($userNama), 0, 1));
@@ -192,7 +223,47 @@ require_once __DIR__ . '/komponen/header.php';
         </div>
     <?php endif; ?>
 
-    <!-- Kartu Utama: Pendapatan Bersih Hari Ini -->
+    <?php if ($isPasangan && $belumTertaut): ?>
+        <!-- Kartu Informasi Belum Tertaut ke Driver -->
+        <section class="bg-white rounded-2xl shadow-md border border-amber-200 p-6 text-center">
+            <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 mb-3">
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244" />
+                </svg>
+            </div>
+            <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800 mb-2">
+                Mode Pantau (Read-Only)
+            </span>
+            <h2 class="text-base font-bold text-gray-900">Akun Belum Tertaut ke Driver</h2>
+            <p class="text-xs text-gray-600 mt-1.5 leading-relaxed">
+                Akun Anda saat ini belum atau tidak lagi tertaut ke akun Driver Ojol. Silakan masukkan <strong>Kode Tautan Driver</strong> di halaman Profil untuk mulai memantau penghasilan.
+            </p>
+            <a href="profil.php" class="inline-flex items-center justify-center gap-1.5 mt-4 px-5 py-3 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-sm font-semibold shadow-sm transition">
+                <span>Hubungkan di Halaman Profil</span>
+            </a>
+        </section>
+    <?php else: ?>
+        <?php if ($isPasangan): ?>
+            <!-- Banner Mode Pantau (Read-Only) -->
+            <section class="rounded-2xl bg-indigo-50 border border-indigo-200 p-3.5 shadow-sm flex items-start gap-3">
+                <span class="w-9 h-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                    </svg>
+                </span>
+                <div class="min-w-0">
+                    <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800">
+                        Mode Pantau (Read-Only)
+                    </span>
+                    <p class="text-xs text-indigo-900 mt-1">
+                        Memantau penghasilan: <strong class="font-bold"><?= e($namaDriverDipantau) ?></strong>
+                    </p>
+                </div>
+            </section>
+        <?php endif; ?>
+
+        <!-- Kartu Utama: Pendapatan Bersih Hari Ini -->
     <section class="bg-white rounded-2xl shadow-md border border-gray-100 p-5">
         <div class="flex items-center justify-between">
             <span class="text-xs font-semibold uppercase tracking-wider text-gray-500">Pendapatan Bersih Hari Ini</span>
@@ -282,7 +353,7 @@ require_once __DIR__ . '/komponen/header.php';
                 <span class="text-xs font-bold text-green-700 bg-green-50 px-2.5 py-0.5 rounded-full">
                     <?= e((string) $persenTampil) ?>%
                 </span>
-            <?php else: ?>
+            <?php elseif (!$isPasangan): ?>
                 <a href="profil.php" class="text-xs font-semibold text-green-600 hover:underline">Atur Target</a>
             <?php endif; ?>
         </div>
@@ -301,7 +372,11 @@ require_once __DIR__ . '/komponen/header.php';
                 <div class="bg-gray-300 h-3 rounded-full" style="width: 0%"></div>
             </div>
             <p class="text-xs text-gray-500 mt-2.5">
-                Target harian belum diatur (Rp 0). Silakan atur target di halaman <a href="profil.php" class="font-semibold text-green-600 hover:underline">Profil</a>.
+                <?php if ($isPasangan): ?>
+                    Target harian driver belum diatur (Rp 0).
+                <?php else: ?>
+                    Target harian belum diatur (Rp 0). Silakan atur target di halaman <a href="profil.php" class="font-semibold text-green-600 hover:underline">Profil</a>.
+                <?php endif; ?>
             </p>
         <?php endif; ?>
     </section>
@@ -321,13 +396,17 @@ require_once __DIR__ . '/komponen/header.php';
                     </svg>
                 </div>
                 <p class="text-sm font-semibold text-gray-800">Belum ada transaksi hari ini</p>
-                <p class="text-xs text-gray-500 mt-1">Yuk catat orderan masuk atau bensin hari ini agar keuangan selalu terpantau.</p>
-                <a href="catat.php" class="inline-flex items-center justify-center gap-1.5 mt-4 px-5 py-3 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-sm font-semibold shadow-sm transition">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                    </svg>
-                    <span>Catat Transaksi</span>
-                </a>
+                <?php if ($isPasangan): ?>
+                    <p class="text-xs text-gray-500 mt-1">Driver belum mencatat pemasukan atau pengeluaran hari ini.</p>
+                <?php else: ?>
+                    <p class="text-xs text-gray-500 mt-1">Yuk catat orderan masuk atau bensin hari ini agar keuangan selalu terpantau.</p>
+                    <a href="catat.php" class="inline-flex items-center justify-center gap-1.5 mt-4 px-5 py-3 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-sm font-semibold shadow-sm transition">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                        </svg>
+                        <span>Catat Transaksi</span>
+                    </a>
+                <?php endif; ?>
             </div>
         <?php else: ?>
             <ul class="divide-y divide-gray-100">
@@ -339,50 +418,61 @@ require_once __DIR__ . '/komponen/header.php';
                     $catatanTrx  = trim((string) ($trx['catatan'] ?? ''));
                     ?>
                     <li class="py-1 first:pt-0 last:pb-0">
-                        <a href="edit.php?id=<?= e((string) $trx['id']) ?>" class="py-2.5 px-2 -mx-2 rounded-xl hover:bg-gray-50 active:bg-gray-100 flex items-center justify-between gap-3 transition group">
-                            <div class="flex items-start gap-3 min-w-0">
-                                <span class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 <?= $isPemasukan ? 'bg-green-50 text-green-600' : 'bg-red-50 text-red-500' ?>">
-                                    <?php if ($isPemasukan): ?>
-                                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
-                                            <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 4.5l-15 15m0 0h11.25m-11.25 0V8.25" />
-                                        </svg>
-                                    <?php else: ?>
-                                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
-                                            <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 19.5l15-15m0 0H8.25m11.25 0v11.25" />
-                                        </svg>
-                                    <?php endif; ?>
-                                </span>
-                                <div class="min-w-0">
-                                    <div class="flex items-center flex-wrap gap-1.5">
-                                        <p class="text-sm font-semibold text-gray-900 truncate"><?= e($trx['nama_kategori']) ?></p>
-                                        <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold <?= $isTunai ? 'bg-amber-50 text-amber-700 border border-amber-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70' ?>">
-                                            <?= $isTunai ? 'Tunai' : 'Non-Tunai' ?>
-                                        </span>
-                                    </div>
-                                    <p class="text-xs text-gray-500 truncate mt-0.5">
-                                        <?php if ($catatanTrx !== ''): ?>
-                                            <?= e($catatanTrx) ?>
+                        <?php if ($isPasangan): ?>
+                            <div class="py-2.5 flex items-center justify-between gap-3">
+                        <?php else: ?>
+                            <a href="edit.php?id=<?= e((string) $trx['id']) ?>" class="py-2.5 px-2 -mx-2 rounded-xl hover:bg-gray-50 active:bg-gray-100 flex items-center justify-between gap-3 transition group">
+                        <?php endif; ?>
+                                <div class="flex items-start gap-3 min-w-0">
+                                    <span class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 mt-0.5 <?= $isPemasukan ? 'bg-green-50 text-green-600' : 'bg-red-50 text-red-500' ?>">
+                                        <?php if ($isPemasukan): ?>
+                                            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M19.5 4.5l-15 15m0 0h11.25m-11.25 0V8.25" />
+                                            </svg>
                                         <?php else: ?>
-                                            <?= $isPemasukan ? 'Pemasukan' : 'Pengeluaran' ?>
+                                            <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2">
+                                                <path stroke-linecap="round" stroke-linejoin="round" d="M4.5 19.5l15-15m0 0H8.25m11.25 0v11.25" />
+                                            </svg>
                                         <?php endif; ?>
-                                        <?php if ($waktuTrx !== ''): ?>
-                                            &bull; <?= e($waktuTrx) ?>
-                                        <?php endif; ?>
-                                    </p>
+                                    </span>
+                                    <div class="min-w-0">
+                                        <div class="flex items-center flex-wrap gap-1.5">
+                                            <p class="text-sm font-semibold text-gray-900 truncate"><?= e($trx['nama_kategori']) ?></p>
+                                            <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold <?= $isTunai ? 'bg-amber-50 text-amber-700 border border-amber-200/70' : 'bg-blue-50 text-blue-700 border border-blue-200/70' ?>">
+                                                <?= $isTunai ? 'Tunai' : 'Non-Tunai' ?>
+                                            </span>
+                                        </div>
+                                        <p class="text-xs text-gray-500 truncate mt-0.5">
+                                            <?php if ($catatanTrx !== ''): ?>
+                                                <?= e($catatanTrx) ?>
+                                            <?php else: ?>
+                                                <?= $isPemasukan ? 'Pemasukan' : 'Pengeluaran' ?>
+                                            <?php endif; ?>
+                                            <?php if ($waktuTrx !== ''): ?>
+                                                &bull; <?= e($waktuTrx) ?>
+                                            <?php endif; ?>
+                                        </p>
+                                    </div>
                                 </div>
+                                <div class="text-right shrink-0">
+                                    <p class="text-sm font-bold <?= $isPemasukan ? 'text-green-600' : 'text-red-600' ?>">
+                                        <?= $isPemasukan ? '+' : '-' ?><?= e(rupiah($trx['nominal'])) ?>
+                                    </p>
+                                    <?php if (!$isPasangan): ?>
+                                        <span class="text-[11px] font-medium text-gray-400 group-hover:text-green-600 transition">Edit &rsaquo;</span>
+                                    <?php endif; ?>
+                                </div>
+                        <?php if ($isPasangan): ?>
                             </div>
-                            <div class="text-right shrink-0">
-                                <p class="text-sm font-bold <?= $isPemasukan ? 'text-green-600' : 'text-red-600' ?>">
-                                    <?= $isPemasukan ? '+' : '-' ?><?= e(rupiah($trx['nominal'])) ?>
-                                </p>
-                                <span class="text-[11px] font-medium text-gray-400 group-hover:text-green-600 transition">Edit &rsaquo;</span>
-                            </div>
-                        </a>
+                        <?php else: ?>
+                            </a>
+                        <?php endif; ?>
                     </li>
                 <?php endforeach; ?>
             </ul>
         <?php endif; ?>
     </section>
+    <?php endif; ?>
 </main>
 
 <?php require_once __DIR__ . '/komponen/bottom_nav.php'; ?>

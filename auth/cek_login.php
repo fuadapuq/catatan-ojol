@@ -56,7 +56,12 @@ if (!function_exists('require_role')) {
     {
         $currentRole = (string) ($_SESSION['user_role'] ?? '');
         if (!in_array($currentRole, $allowedRoles, true)) {
-            $_SESSION['flash_error'] = 'Anda tidak memiliki izin untuk mengakses halaman tersebut.';
+            if ($currentRole === 'pasangan' && in_array('driver', $allowedRoles, true)) {
+                $_SESSION['flash_error'] = 'Akses ditolak: Mode Pasangan hanya memiliki hak akses lihat (Read-Only).';
+            } else {
+                $_SESSION['flash_error'] = 'Anda tidak memiliki izin untuk mengakses halaman tersebut.';
+            }
+
             $baseUrl = get_app_base_url();
             $target  = ($currentRole === 'admin')
                 ? $baseUrl . '/admin/index.php'

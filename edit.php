@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/auth/cek_login.php';
+require_role(['driver']);
 
 // Generate CSRF token jika belum ada
 if (empty($_SESSION['csrf_token'])) {

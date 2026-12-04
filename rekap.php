@@ -1,7 +1,27 @@
 <?php
 require_once __DIR__ . '/auth/cek_login.php';
+require_role(['driver', 'pasangan']);
 
-$userId = (int) $_SESSION['user_id'];
+$isPasangan         = (($_SESSION['user_role'] ?? '') === 'pasangan');
+$targetUserId       = get_effective_driver_id();
+$belumTertaut       = false;
+$namaDriverDipantau = (string) ($_SESSION['user_nama'] ?? 'Driver');
+
+if ($isPasangan) {
+    if ($targetUserId > 0) {
+        $stmtDrv = $pdo->prepare("SELECT id, nama FROM users WHERE id = ? AND role = 'driver' LIMIT 1");
+        $stmtDrv->execute([$targetUserId]);
+        $drvRow = $stmtDrv->fetch();
+
+        if ($drvRow) {
+            $namaDriverDipantau = (string) $drvRow['nama'];
+        } else {
+            $belumTertaut = true;
+        }
+    } else {
+        $belumTertaut = true;
+    }
+}
 
 // Generate CSRF token jika belum ada (untuk aksi hapus transaksi langsung dari daftar)
 if (empty($_SESSION['csrf_token'])) {
@@ -124,6 +144,27 @@ if ($periode === 'harian') {
 // =========================================================
 // 2. KARTU RINGKASAN PERIODE (COALESCE(SUM(...), 0))
 // =========================================================
+$totalPemasukan      = 0;
+$totalPengeluaran    = 0;
+$pendapatanBersih    = 0;
+$kasTunaiBersih      = 0;
+$saldoNonTunaiBersih = 0;
+
+$barLabels           = [];
+$barMasuk            = [];
+$barKeluar           = [];
+$barJudulSub         = '';
+
+$pengeluaranKategori = [];
+$doughnutLabels      = [];
+$doughnutData        = [];
+$doughnutColors      = [];
+
+$insightUtama        = '';
+$insightTambahan     = '';
+$daftarTransaksi     = [];
+
+if (!$belumTertaut) {
 $stmtRingkasan = $pdo->prepare(
     "SELECT
         COALESCE(SUM(CASE WHEN c.jenis = 'pemasukan' THEN t.nominal ELSE 0 END), 0) AS total_pemasukan,
@@ -137,7 +178,7 @@ $stmtRingkasan = $pdo->prepare(
      WHERE t.user_id = ?
        AND t.tanggal BETWEEN ? AND ?"
 );
-$stmtRingkasan->execute([$userId, $startDate, $endDate]);
+$stmtRingkasan->execute([$targetUserId, $startDate, $endDate]);
 $ringkasan = $stmtRingkasan->fetch();
 
 $totalPemasukan      = (int) ($ringkasan['total_pemasukan'] ?? 0);
@@ -149,11 +190,6 @@ $saldoNonTunaiBersih = (int) ($ringkasan['pemasukan_non_tunai'] ?? 0) - (int) ($
 // =========================================================
 // 3A. DATA GRAFIK 1: BAR CHART (ONLY_FULL_GROUP_BY SAFE)
 // =========================================================
-$barLabels    = [];
-$barMasuk     = [];
-$barKeluar    = [];
-$barJudulSub  = '';
-
 if ($periode === 'harian') {
     $barLabels   = ['Pemasukan', 'Pengeluaran'];
     $barMasuk    = [$totalPemasukan, $totalPengeluaran];
@@ -171,7 +207,7 @@ if ($periode === 'harian') {
          GROUP BY t.tanggal
          ORDER BY t.tanggal ASC"
     );
-    $stmtHarian->execute([$userId, $startDate, $endDate]);
+    $stmtHarian->execute([$targetUserId, $startDate, $endDate]);
     $mapTanggal = [];
     foreach ($stmtHarian->fetchAll() as $row) {
         $mapTanggal[$row['tanggal']] = [
@@ -203,7 +239,7 @@ if ($periode === 'harian') {
          GROUP BY t.tanggal
          ORDER BY t.tanggal ASC"
     );
-    $stmtBulanan->execute([$userId, $startDate, $endDate]);
+    $stmtBulanan->execute([$targetUserId, $startDate, $endDate]);
 
     $mingguMasuk  = [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0];
     $mingguKeluar = [1 => 0, 2 => 0, 3 => 0, 4 => 0, 5 => 0];
@@ -234,7 +270,7 @@ if ($periode === 'harian') {
          GROUP BY MONTH(t.tanggal)
          ORDER BY MONTH(t.tanggal) ASC"
     );
-    $stmtTahunan->execute([$userId, $startDate, $endDate]);
+    $stmtTahunan->execute([$targetUserId, $startDate, $endDate]);
 
     $mapBulan = [];
     foreach ($stmtTahunan->fetchAll() as $row) {
@@ -270,7 +306,7 @@ $stmtKatPengeluaran = $pdo->prepare(
      HAVING COALESCE(SUM(t.nominal), 0) > 0
      ORDER BY total_nominal DESC, c.nama_kategori ASC"
 );
-$stmtKatPengeluaran->execute([$userId, $startDate, $endDate]);
+$stmtKatPengeluaran->execute([$targetUserId, $startDate, $endDate]);
 $rawPengeluaranKat = $stmtKatPengeluaran->fetchAll();
 
 $paletteWarna = [
@@ -288,11 +324,6 @@ $totalSumPengeluaranKat = 0;
 foreach ($rawPengeluaranKat as $row) {
     $totalSumPengeluaranKat += (int) $row['total_nominal'];
 }
-
-$pengeluaranKategori = [];
-$doughnutLabels      = [];
-$doughnutData        = [];
-$doughnutColors      = [];
 
 foreach ($rawPengeluaranKat as $idx => $row) {
     $nominalKat = (int) $row['total_nominal'];
@@ -316,12 +347,9 @@ foreach ($rawPengeluaranKat as $idx => $row) {
 // =========================================================
 // 3C. INSIGHT OTOMATIS
 // =========================================================
-$insightUtama    = '';
-$insightTambahan = '';
-
 if (!empty($pengeluaranKategori)) {
     $terbesar     = $pengeluaranKategori[0];
-    $insightUtama = 'Pengeluaran terbesar Anda pada periode ini adalah '
+    $insightUtama = 'Pengeluaran terbesar pada periode ini adalah '
         . $terbesar['nama_kategori']
         . ' sebesar ' . rupiah($terbesar['nominal'])
         . ' (' . number_format($terbesar['persen'], 1, ',', '.') . '% dari total pengeluaran).';
@@ -341,10 +369,10 @@ if (!empty($pengeluaranKategori)) {
     }
 } elseif ($totalPemasukan > 0) {
     $insightUtama    = 'Mantap! Belum ada pengeluaran pada periode ini.';
-    $insightTambahan = 'Seluruh pemasukan sebesar ' . rupiah($totalPemasukan) . ' menjadi pendapatan bersih Anda.';
+    $insightTambahan = 'Seluruh pemasukan sebesar ' . rupiah($totalPemasukan) . ' menjadi pendapatan bersih.';
 } else {
     $insightUtama    = 'Belum ada data transaksi pada periode ini.';
-    $insightTambahan = 'Mulai catat pemasukan dan pengeluaran harian untuk melihat analisis otomatis.';
+    $insightTambahan = 'Data analisis otomatis akan muncul setelah transaksi tercatat.';
 }
 
 // =========================================================
@@ -366,8 +394,9 @@ $stmtRiwayat = $pdo->prepare(
        AND t.tanggal BETWEEN ? AND ?
      ORDER BY t.tanggal DESC, t.id DESC'
 );
-$stmtRiwayat->execute([$userId, $startDate, $endDate]);
+$stmtRiwayat->execute([$targetUserId, $startDate, $endDate]);
 $daftarTransaksi = $stmtRiwayat->fetchAll();
+}
 
 // Payload JSON aman untuk Chart.js
 $chartConfig = [
@@ -400,7 +429,7 @@ foreach ($daftarTransaksi as $trx) {
 }
 
 $pdfPayload = [
-    'namaDriver'   => (string) ($_SESSION['user_nama'] ?? 'Driver'),
+    'namaDriver'   => $namaDriverDipantau,
     'periodeLabel' => $pdfPeriodeLabel,
     'tanggalCetak' => $formatTanggalId($today, false) . ', ' . date('H:i') . ' WIB',
     'namaFile'     => $pdfNamaFile,
@@ -448,7 +477,35 @@ require_once __DIR__ . '/komponen/header.php';
         </div>
     <?php endif; ?>
 
-    <!-- 1. FILTER PERIODE -->
+    <?php if ($isPasangan && $belumTertaut): ?>
+        <!-- Kartu Informasi Belum Tertaut ke Driver -->
+        <section class="bg-white rounded-2xl shadow-md border border-amber-200 p-6 text-center">
+            <div class="inline-flex items-center justify-center w-14 h-14 rounded-2xl bg-amber-50 text-amber-600 mb-3">
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-7 h-7" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m13.35-.622l1.757-1.757a4.5 4.5 0 00-6.364-6.364l-4.5 4.5a4.5 4.5 0 001.242 7.244" />
+                </svg>
+            </div>
+            <h2 class="text-base font-bold text-gray-900">Akun Belum Tertaut ke Driver</h2>
+            <p class="text-xs text-gray-600 mt-1.5 leading-relaxed">
+                Rekap dan analitik belum dapat ditampilkan karena akun Anda belum tertaut ke akun Driver Ojol. Silakan masukkan kode tautan di halaman Profil.
+            </p>
+            <a href="profil.php" class="inline-flex items-center justify-center gap-1.5 mt-4 px-5 py-3 rounded-xl bg-green-600 hover:bg-green-700 text-white text-sm font-semibold shadow-sm transition">
+                <span>Buka Halaman Profil</span>
+            </a>
+        </section>
+    <?php else: ?>
+        <?php if ($isPasangan): ?>
+            <!-- Badge Tipis Mode Pantau -->
+            <div class="rounded-xl bg-indigo-50 border border-indigo-200 px-3.5 py-2.5 text-xs text-indigo-900 flex items-center gap-2 shadow-sm">
+                <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4 text-indigo-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.036 12.322a1.012 1.012 0 010-.639C3.423 7.51 7.36 4.5 12 4.5c4.638 0 8.573 3.007 9.963 7.178.07.207.07.431 0 .639C20.577 16.49 16.64 19.5 12 19.5c-4.638 0-8.573-3.007-9.963-7.178z" />
+                    <path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+                <span class="truncate"><strong class="font-bold">Mode Pantau (Read-Only)</strong> &mdash; <?= e($namaDriverDipantau) ?></span>
+            </div>
+        <?php endif; ?>
+
+        <!-- 1. FILTER PERIODE -->
     <section class="bg-white rounded-2xl shadow-md border border-gray-100 p-4">
         <div class="grid grid-cols-4 gap-1 p-1 bg-gray-100 rounded-xl" role="tablist">
             <?php
@@ -662,13 +719,17 @@ require_once __DIR__ . '/komponen/header.php';
         <?php if (empty($daftarTransaksi)): ?>
             <div class="text-center py-7 px-3">
                 <p class="text-sm font-semibold text-gray-700">Tidak ada transaksi pada periode ini</p>
-                <p class="text-xs text-gray-500 mt-1">Coba pilih rentang waktu lain atau tambahkan catatan baru.</p>
-                <a href="catat.php" class="inline-flex items-center justify-center gap-1.5 mt-4 px-5 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-semibold shadow-sm transition">
-                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
-                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                    </svg>
-                    <span>Catat Transaksi</span>
-                </a>
+                <?php if ($isPasangan): ?>
+                    <p class="text-xs text-gray-500 mt-1">Coba pilih rentang waktu lain untuk melihat riwayat transaksi driver.</p>
+                <?php else: ?>
+                    <p class="text-xs text-gray-500 mt-1">Coba pilih rentang waktu lain atau tambahkan catatan baru.</p>
+                    <a href="catat.php" class="inline-flex items-center justify-center gap-1.5 mt-4 px-5 py-2.5 rounded-xl bg-green-600 hover:bg-green-700 text-white text-xs font-semibold shadow-sm transition">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                        </svg>
+                        <span>Catat Transaksi</span>
+                    </a>
+                <?php endif; ?>
             </div>
         <?php else: ?>
             <ul class="divide-y divide-gray-100">
@@ -713,19 +774,21 @@ require_once __DIR__ . '/komponen/header.php';
                                 <p class="text-sm font-bold <?= $isPemasukan ? 'text-green-600' : 'text-red-600' ?>">
                                     <?= $isPemasukan ? '+' : '-' ?><?= e(rupiah($trx['nominal'])) ?>
                                 </p>
-                                <div class="flex items-center justify-end gap-2 mt-1">
-                                    <a href="edit.php?id=<?= e((string) $trx['id']) ?>" class="text-[11px] font-semibold text-green-600 hover:text-green-700 hover:underline">
-                                        Edit
-                                    </a>
-                                    <span class="text-gray-300 text-[10px]">|</span>
-                                    <form method="POST" action="proses/hapus_transaksi.php" class="inline" onsubmit="return confirm('Yakin ingin menghapus catatan ini?');">
-                                        <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
-                                        <input type="hidden" name="id" value="<?= e((string) $trx['id']) ?>">
-                                        <button type="submit" class="text-[11px] font-semibold text-red-500 hover:text-red-700 hover:underline">
-                                            Hapus
-                                        </button>
-                                    </form>
-                                </div>
+                                <?php if (!$isPasangan): ?>
+                                    <div class="flex items-center justify-end gap-2 mt-1">
+                                        <a href="edit.php?id=<?= e((string) $trx['id']) ?>" class="text-[11px] font-semibold text-green-600 hover:text-green-700 hover:underline">
+                                            Edit
+                                        </a>
+                                        <span class="text-gray-300 text-[10px]">|</span>
+                                        <form method="POST" action="proses/hapus_transaksi.php" class="inline" onsubmit="return confirm('Yakin ingin menghapus catatan ini?');">
+                                            <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+                                            <input type="hidden" name="id" value="<?= e((string) $trx['id']) ?>">
+                                            <button type="submit" class="text-[11px] font-semibold text-red-500 hover:text-red-700 hover:underline">
+                                                Hapus
+                                            </button>
+                                        </form>
+                                    </div>
+                                <?php endif; ?>
                             </div>
                         </div>
                     </li>
@@ -733,8 +796,10 @@ require_once __DIR__ . '/komponen/header.php';
             </ul>
         <?php endif; ?>
     </section>
+    <?php endif; ?>
 </main>
 
+<?php if (!$belumTertaut): ?>
 <script>
     (function () {
         if (typeof Chart === 'undefined') return;
@@ -1068,5 +1133,6 @@ require_once __DIR__ . '/komponen/header.php';
         });
     })();
 </script>
+<?php endif; ?>
 
 <?php require_once __DIR__ . '/komponen/bottom_nav.php'; ?>

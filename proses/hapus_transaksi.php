@@ -1,5 +1,6 @@
 <?php
 require_once __DIR__ . '/../auth/cek_login.php';
+require_role(['driver']);
 
 $redirectTarget = file_exists(__DIR__ . '/../rekap.php') ? '../rekap.php' : '../index.php';
 
