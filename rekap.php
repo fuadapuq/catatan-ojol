@@ -164,6 +164,20 @@ $insightUtama        = '';
 $insightTambahan     = '';
 $daftarTransaksi     = [];
 
+$totalJamOnbid       = 0.0;
+$totalOrderPeriode   = 0;
+$bersihPerJam        = null;
+$pemasukanPerOrder   = null;
+$platformPemasukan   = [];
+$hariPalingGacor     = null;
+
+$formatJamId = function (float $jam): string {
+    $str = number_format($jam, 1, ',', '.');
+    $str = rtrim($str, '0');
+    $str = rtrim($str, ',');
+    return $str . ' jam';
+};
+
 if (!$belumTertaut) {
 $stmtRingkasan = $pdo->prepare(
     "SELECT
@@ -396,6 +410,107 @@ $stmtRiwayat = $pdo->prepare(
 );
 $stmtRiwayat->execute([$targetUserId, $startDate, $endDate]);
 $daftarTransaksi = $stmtRiwayat->fetchAll();
+
+// =========================================================
+// 5. ANALISIS PERFORMA OJOL (Efisiensi, Multi-Platform, Hari Paling Gacor)
+// =========================================================
+// 5A. Efisiensi Jam On-Bid & Order Periode Ini
+try {
+    $stmtEfisiensi = $pdo->prepare(
+        'SELECT
+            COALESCE(SUM(jam_onbid), 0) AS total_jam,
+            COALESCE(SUM(jumlah_order), 0) AS total_order
+         FROM work_logs
+         WHERE user_id = ?
+           AND tanggal BETWEEN ? AND ?'
+    );
+    $stmtEfisiensi->execute([$targetUserId, $startDate, $endDate]);
+    $efRow = $stmtEfisiensi->fetch();
+
+    $totalJamOnbid     = (float) ($efRow['total_jam'] ?? 0);
+    $totalOrderPeriode = (int) ($efRow['total_order'] ?? 0);
+    $bersihPerJam      = ($totalJamOnbid > 0) ? (int) round($pendapatanBersih / $totalJamOnbid) : null;
+    $pemasukanPerOrder = ($totalOrderPeriode > 0) ? (int) round($totalPemasukan / $totalOrderPeriode) : null;
+} catch (PDOException $ex) {
+    $totalJamOnbid     = 0.0;
+    $totalOrderPeriode = 0;
+    $bersihPerJam      = null;
+    $pemasukanPerOrder = null;
+}
+
+// 5B. Perbandingan Multi-Platform (Sumber Pemasukan, patuh ONLY_FULL_GROUP_BY)
+$stmtPlatform = $pdo->prepare(
+    "SELECT
+        c.id,
+        c.nama_kategori,
+        COUNT(t.id) AS jumlah_trx,
+        COALESCE(SUM(t.nominal), 0) AS total_nominal
+     FROM transactions t
+     INNER JOIN categories c ON t.category_id = c.id
+     WHERE t.user_id = ?
+       AND c.jenis = 'pemasukan'
+       AND t.tanggal BETWEEN ? AND ?
+     GROUP BY c.id, c.nama_kategori
+     HAVING COALESCE(SUM(t.nominal), 0) > 0
+     ORDER BY total_nominal DESC, c.nama_kategori ASC"
+);
+$stmtPlatform->execute([$targetUserId, $startDate, $endDate]);
+$rawPlatform = $stmtPlatform->fetchAll();
+
+$totalSumPlatform = 0;
+foreach ($rawPlatform as $pRow) {
+    $totalSumPlatform += (int) $pRow['total_nominal'];
+}
+
+foreach ($rawPlatform as $pRow) {
+    $nomPlat = (int) $pRow['total_nominal'];
+    $pctPlat = ($totalSumPlatform > 0)
+        ? round(($nomPlat / $totalSumPlatform) * 100, 1)
+        : 0.0;
+
+    $platformPemasukan[] = [
+        'nama_kategori' => (string) $pRow['nama_kategori'],
+        'jumlah_trx'    => (int) $pRow['jumlah_trx'],
+        'nominal'       => $nomPlat,
+        'persen'        => $pctPlat,
+    ];
+}
+
+// 5C. Sorotan Hari Paling Gacor (khusus mingguan, bulanan, tahunan)
+if (in_array($periode, ['mingguan', 'bulanan', 'tahunan'], true) && !empty($daftarTransaksi)) {
+    $namaHariMap = [
+        1 => 'Senin',
+        2 => 'Selasa',
+        3 => 'Rabu',
+        4 => 'Kamis',
+        5 => 'Jumat',
+        6 => 'Sabtu',
+        7 => 'Minggu',
+    ];
+    $bersihPerHari = [];
+
+    foreach ($daftarTransaksi as $trx) {
+        $dtTrx = DateTime::createFromFormat('!Y-m-d', (string) $trx['tanggal']);
+        if (!$dtTrx) {
+            continue;
+        }
+        $dow = (int) $dtTrx->format('N');
+        if (!isset($bersihPerHari[$dow])) {
+            $bersihPerHari[$dow] = 0;
+        }
+        $nom = (int) $trx['nominal'];
+        $bersihPerHari[$dow] += ($trx['jenis'] === 'pemasukan') ? $nom : -$nom;
+    }
+
+    if (!empty($bersihPerHari)) {
+        arsort($bersihPerHari, SORT_NUMERIC);
+        $topDow = (int) array_key_first($bersihPerHari);
+        $hariPalingGacor = [
+            'hari'          => $namaHariMap[$topDow] ?? '-',
+            'total_bersih'  => (int) $bersihPerHari[$topDow],
+        ];
+    }
+}
 }
 
 // Payload JSON aman untuk Chart.js
@@ -428,6 +543,18 @@ foreach ($daftarTransaksi as $trx) {
     ];
 }
 
+$pdfJamDanOrder = ($totalJamOnbid > 0 || $totalOrderPeriode > 0)
+    ? ($formatJamId($totalJamOnbid) . ' / ' . number_format($totalOrderPeriode, 0, ',', '.') . ' order')
+    : '-';
+
+$pdfPlatformTeratas = '-';
+if (!empty($platformPemasukan)) {
+    $topPlat = $platformPemasukan[0];
+    $pdfPlatformTeratas = $topPlat['nama_kategori']
+        . ' (' . rupiah($topPlat['nominal']) . ' / '
+        . number_format($topPlat['persen'], 1, ',', '.') . '%)';
+}
+
 $pdfPayload = [
     'namaDriver'   => $namaDriverDipantau,
     'periodeLabel' => $pdfPeriodeLabel,
@@ -439,6 +566,11 @@ $pdfPayload = [
         'pendapatanBersih'    => $pendapatanBersih,
         'kasTunaiBersih'      => $kasTunaiBersih,
         'saldoNonTunaiBersih' => $saldoNonTunaiBersih,
+    ],
+    'performa'     => [
+        'jamDanOrder'     => $pdfJamDanOrder,
+        'bersihPerJam'    => $bersihPerJam,
+        'platformTeratas' => $pdfPlatformTeratas,
     ],
     'transaksi'    => $pdfTransaksi,
 ];
@@ -705,6 +837,109 @@ require_once __DIR__ . '/komponen/header.php';
                 <?php endif; ?>
             </div>
         </div>
+    </section>
+
+    <!-- 3C. ANALISIS PERFORMA OJOL (Efisiensi Kerja, Multi-Platform, Hari Paling Gacor) -->
+    <section class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-4">
+        <div>
+            <h2 class="text-sm font-bold text-gray-900">Analisis Performa Ojol</h2>
+            <p class="text-xs text-gray-500 mt-0.5">Efisiensi jam on-bid dan perbandingan sumber pemasukan</p>
+        </div>
+
+        <!-- A. Efisiensi Kerja Periode Ini -->
+        <div class="space-y-2.5">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-gray-500">Efisiensi Kerja Periode Ini</h3>
+            <div class="grid grid-cols-2 gap-2.5">
+                <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+                    <p class="text-[11px] font-semibold text-gray-500">Total Jam On-Bid</p>
+                    <p class="text-sm font-bold text-gray-900 mt-0.5 truncate">
+                        <?= $totalJamOnbid > 0 ? e($formatJamId($totalJamOnbid)) : '-' ?>
+                    </p>
+                </div>
+                <div class="rounded-xl bg-gray-50 border border-gray-100 p-3">
+                    <p class="text-[11px] font-semibold text-gray-500">Total Order</p>
+                    <p class="text-sm font-bold text-gray-900 mt-0.5 truncate">
+                        <?= $totalOrderPeriode > 0 ? e(number_format($totalOrderPeriode, 0, ',', '.') . ' order') : '-' ?>
+                    </p>
+                </div>
+                <div class="rounded-xl bg-emerald-50/70 border border-emerald-100 p-3">
+                    <p class="text-[11px] font-semibold text-emerald-700">Bersih / Jam</p>
+                    <p class="text-sm font-bold mt-0.5 truncate <?= ($bersihPerJam !== null && $bersihPerJam < 0) ? 'text-red-600' : 'text-emerald-800' ?>">
+                        <?= $bersihPerJam !== null ? e(rupiah($bersihPerJam)) : '-' ?>
+                    </p>
+                </div>
+                <div class="rounded-xl bg-blue-50/70 border border-blue-100 p-3">
+                    <p class="text-[11px] font-semibold text-blue-700">Pemasukan / Order</p>
+                    <p class="text-sm font-bold text-blue-800 mt-0.5 truncate">
+                        <?= $pemasukanPerOrder !== null ? e(rupiah($pemasukanPerOrder)) : '-' ?>
+                    </p>
+                </div>
+            </div>
+
+            <?php if ($totalJamOnbid <= 0 && $totalOrderPeriode <= 0): ?>
+                <p class="text-[11px] text-gray-500 bg-gray-50 rounded-xl px-3 py-2 border border-dashed border-gray-200">
+                    Belum ada log jam on-bid pada periode ini.
+                </p>
+            <?php endif; ?>
+        </div>
+
+        <!-- B. Perbandingan Multi-Platform (Sumber Pemasukan) -->
+        <div class="space-y-2.5 pt-3 border-t border-gray-100">
+            <h3 class="text-xs font-bold uppercase tracking-wider text-gray-500">Perbandingan Multi-Platform</h3>
+
+            <?php if (empty($platformPemasukan)): ?>
+                <div class="rounded-xl bg-gray-50 border border-dashed border-gray-200 py-6 px-4 text-center">
+                    <p class="text-xs font-semibold text-gray-600">Belum ada pemasukan pada periode ini</p>
+                    <p class="text-[11px] text-gray-400 mt-1">Peringkat platform akan muncul otomatis setelah pemasukan tercatat.</p>
+                </div>
+            <?php else: ?>
+                <ul class="space-y-3">
+                    <?php foreach ($platformPemasukan as $idx => $plat): ?>
+                        <?php $isTop = ($idx === 0); ?>
+                        <li>
+                            <div class="flex items-center justify-between gap-2 text-xs">
+                                <div class="flex items-center gap-1.5 min-w-0">
+                                    <span class="font-bold text-gray-900 truncate"><?= e($plat['nama_kategori']) ?></span>
+                                    <?php if ($isTop): ?>
+                                        <span class="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-green-100 text-green-700 shrink-0">
+                                            Paling Gacor
+                                        </span>
+                                    <?php endif; ?>
+                                </div>
+                                <span class="font-bold text-gray-900 shrink-0"><?= e(rupiah($plat['nominal'])) ?></span>
+                            </div>
+                            <div class="w-full bg-gray-100 rounded-full h-2 mt-1.5 overflow-hidden">
+                                <div class="h-2 rounded-full <?= $isTop ? 'bg-green-600' : 'bg-emerald-400' ?>" style="width: <?= e((string) min(100, max(0, $plat['persen']))) ?>%"></div>
+                            </div>
+                            <div class="flex items-center justify-between text-[11px] text-gray-500 mt-1">
+                                <span><?= e((string) $plat['jumlah_trx']) ?> transaksi</span>
+                                <span class="font-semibold text-gray-700"><?= e(number_format($plat['persen'], 1, ',', '.')) ?>%</span>
+                            </div>
+                        </li>
+                    <?php endforeach; ?>
+                </ul>
+            <?php endif; ?>
+        </div>
+
+        <!-- C. Sorotan Hari Paling Gacor (Mingguan, Bulanan, Tahunan) -->
+        <?php if ($hariPalingGacor !== null): ?>
+            <div class="pt-1">
+                <div class="rounded-xl bg-amber-50 border border-amber-200 p-3.5 flex items-start gap-2.5">
+                    <span class="w-7 h-7 rounded-lg bg-amber-500 text-white flex items-center justify-center shrink-0 mt-0.5">
+                        <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M11.48 3.499a.562.562 0 011.04 0l2.125 5.111a.563.563 0 00.475.345l5.518.442c.499.04.701.663.321.988l-4.204 3.602a.563.563 0 00-.182.557l1.285 5.385a.562.562 0 01-.84.61l-4.725-2.885a.563.563 0 00-.586 0L6.982 20.54a.562.562 0 01-.84-.61l1.285-5.386a.562.562 0 00-.182-.557l-4.204-3.602a.563.563 0 01.321-.988l5.518-.442a.563.563 0 00.475-.345L11.48 3.5z" />
+                        </svg>
+                    </span>
+                    <div class="text-xs leading-relaxed text-amber-900">
+                        <p class="font-bold">Hari Paling Gacor</p>
+                        <p class="mt-0.5">
+                            Hari paling produktif pada periode ini adalah <strong class="font-bold"><?= e($hariPalingGacor['hari']) ?></strong>
+                            dengan total bersih <strong class="font-bold"><?= e(rupiah($hariPalingGacor['total_bersih'])) ?></strong>.
+                        </p>
+                    </div>
+                </div>
+            </div>
+        <?php endif; ?>
     </section>
 
     <!-- 4. DAFTAR RIWAYAT TRANSAKSI PERIODE TERPILIH -->
@@ -1007,12 +1242,20 @@ require_once __DIR__ . '/komponen/header.php';
             doc.text('Ringkasan Keuangan', marginX, 51);
 
             var r = pdfData.ringkasan || {};
+            var p = pdfData.performa || {};
+            var bersihPerJamText = (p.bersihPerJam !== null && p.bersihPerJam !== undefined)
+                ? formatRupiahPdf(p.bersihPerJam)
+                : '-';
+
             var summaryBody = [
                 ['Total Pemasukan', formatRupiahPdf(r.totalPemasukan)],
                 ['Total Pengeluaran', formatRupiahPdf(r.totalPengeluaran)],
                 ['Pendapatan Bersih (Masuk - Keluar)', formatRupiahPdf(r.pendapatanBersih)],
                 ['Kas Tunai Bersih', formatRupiahPdf(r.kasTunaiBersih)],
-                ['Saldo Non-Tunai Bersih', formatRupiahPdf(r.saldoNonTunaiBersih)]
+                ['Saldo Non-Tunai Bersih', formatRupiahPdf(r.saldoNonTunaiBersih)],
+                ['Total Jam On-Bid & Order', String(p.jamDanOrder || '-')],
+                ['Rata-rata Bersih / Jam', bersihPerJamText],
+                ['Platform Teratas', String(p.platformTeratas || '-')]
             ];
 
             doc.autoTable({

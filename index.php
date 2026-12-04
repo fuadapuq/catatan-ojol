@@ -7,6 +7,11 @@ $targetUserId = get_effective_driver_id();
 $userNama     = (string) ($_SESSION['user_nama'] ?? 'Driver');
 $hariIni      = date('Y-m-d');
 
+// Generate CSRF token jika belum ada (untuk form ringkas Log On-Bid driver)
+if (empty($_SESSION['csrf_token'])) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}
+
 // Format tanggal Indonesia rapi (tanpa bergantung pada locale server)
 $daftarHari = [
     'Sunday'    => 'Minggu',
@@ -103,6 +108,17 @@ $targetTercapai      = false;
 $persenBar           = 0.0;
 $persenTampil        = 0;
 $transaksiHariIni    = [];
+$adaWorkLogHariIni   = false;
+$jamOnbidHariIni     = 0.0;
+$jumlahOrderHariIni  = 0;
+$bersihPerJamHariIni = null;
+
+$formatJamId = function (float $jam): string {
+    $str = number_format($jam, 1, ',', '.');
+    $str = rtrim($str, '0');
+    $str = rtrim($str, ',');
+    return $str . ' jam';
+};
 
 if (!$belumTertaut) {
     // 2. Hitung ringkasan keuangan hari ini dengan COALESCE(SUM(...), 0)
@@ -172,6 +188,32 @@ if (!$belumTertaut) {
         ':tanggal' => $hariIni,
     ]);
     $transaksiHariIni = $stmtTransaksi->fetchAll();
+
+    // 5. Ambil log jam on-bid hari ini (aman meski tabel belum dimigrasi)
+    try {
+        $stmtWorkLog = $pdo->prepare(
+            'SELECT jam_onbid, jumlah_order
+             FROM work_logs
+             WHERE user_id = :user_id AND tanggal = :tanggal
+             LIMIT 1'
+        );
+        $stmtWorkLog->execute([
+            ':user_id' => $targetUserId,
+            ':tanggal' => $hariIni,
+        ]);
+        $workLogRow = $stmtWorkLog->fetch();
+
+        if ($workLogRow) {
+            $adaWorkLogHariIni   = true;
+            $jamOnbidHariIni     = (float) $workLogRow['jam_onbid'];
+            $jumlahOrderHariIni  = (int) $workLogRow['jumlah_order'];
+            if ($jamOnbidHariIni > 0) {
+                $bersihPerJamHariIni = (int) round($pendapatanBersih / $jamOnbidHariIni);
+            }
+        }
+    } catch (PDOException $ex) {
+        $adaWorkLogHariIni = false;
+    }
 }
 
 // Inisial avatar
@@ -378,6 +420,92 @@ require_once __DIR__ . '/komponen/header.php';
                     Target harian belum diatur (Rp 0). Silakan atur target di halaman <a href="profil.php" class="font-semibold text-green-600 hover:underline">Profil</a>.
                 <?php endif; ?>
             </p>
+        <?php endif; ?>
+    </section>
+
+    <!-- Kartu Ringkas: Log On-Bid Hari Ini -->
+    <section class="bg-white rounded-2xl shadow-sm border border-gray-100 p-4 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+                <span class="w-7 h-7 rounded-lg bg-emerald-50 text-green-600 flex items-center justify-center shrink-0">
+                    <svg xmlns="http://www.w3.org/2000/svg" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+                    </svg>
+                </span>
+                <h2 class="text-sm font-bold text-gray-900">Log On-Bid Hari Ini</h2>
+            </div>
+            <span class="text-[11px] font-semibold px-2.5 py-0.5 rounded-full <?= $adaWorkLogHariIni ? 'bg-green-50 text-green-700 border border-green-100' : 'bg-gray-100 text-gray-500' ?>">
+                <?= $adaWorkLogHariIni ? 'Tercatat' : 'Belum diisi' ?>
+            </span>
+        </div>
+
+        <!-- Ringkasan 3 Metrik On-Bid -->
+        <div class="grid grid-cols-3 gap-2">
+            <div class="rounded-xl bg-gray-50 border border-gray-100 p-2.5 text-center">
+                <p class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Jam On-Bid</p>
+                <p class="text-xs font-bold text-gray-900 mt-1 truncate">
+                    <?= $jamOnbidHariIni > 0 ? e($formatJamId($jamOnbidHariIni)) : '-' ?>
+                </p>
+            </div>
+            <div class="rounded-xl bg-gray-50 border border-gray-100 p-2.5 text-center">
+                <p class="text-[10px] font-semibold uppercase tracking-wide text-gray-500">Order</p>
+                <p class="text-xs font-bold text-gray-900 mt-1 truncate">
+                    <?= $adaWorkLogHariIni ? e((string) $jumlahOrderHariIni . ' order') : '-' ?>
+                </p>
+            </div>
+            <div class="rounded-xl bg-emerald-50/70 border border-emerald-100 p-2.5 text-center">
+                <p class="text-[10px] font-semibold uppercase tracking-wide text-emerald-700">Bersih / Jam</p>
+                <p class="text-xs font-bold mt-1 truncate <?= ($bersihPerJamHariIni !== null && $bersihPerJamHariIni < 0) ? 'text-red-600' : 'text-emerald-800' ?>">
+                    <?= $bersihPerJamHariIni !== null ? e(rupiah($bersihPerJamHariIni)) : '-' ?>
+                </p>
+            </div>
+        </div>
+
+        <?php if (!$isPasangan): ?>
+            <!-- Form Ringkas Update Log On-Bid (Khusus Driver) -->
+            <form method="POST" action="proses/simpan_worklog.php" class="pt-2 border-t border-gray-100 space-y-2.5">
+                <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+                <input type="hidden" name="tanggal" value="<?= e($hariIni) ?>">
+
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label for="jam_onbid" class="block text-[11px] font-semibold text-gray-600 mb-1">Jam On-Bid</label>
+                        <input
+                            type="text"
+                            id="jam_onbid"
+                            name="jam_onbid"
+                            inputmode="decimal"
+                            required
+                            value="<?= $adaWorkLogHariIni ? e(rtrim(rtrim(number_format($jamOnbidHariIni, 1, '.', ''), '0'), '.')) : '' ?>"
+                            placeholder="Contoh: 6.5"
+                            class="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-900 placeholder-gray-400 focus:border-green-600 focus:ring-2 focus:ring-green-600/20 focus:outline-none transition"
+                        >
+                    </div>
+                    <div>
+                        <label for="jumlah_order" class="block text-[11px] font-semibold text-gray-600 mb-1">Jumlah Order</label>
+                        <input
+                            type="number"
+                            id="jumlah_order"
+                            name="jumlah_order"
+                            min="0"
+                            max="200"
+                            step="1"
+                            inputmode="numeric"
+                            required
+                            value="<?= $adaWorkLogHariIni ? e((string) $jumlahOrderHariIni) : '' ?>"
+                            placeholder="Contoh: 12"
+                            class="w-full rounded-xl border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-900 placeholder-gray-400 focus:border-green-600 focus:ring-2 focus:ring-green-600/20 focus:outline-none transition"
+                        >
+                    </div>
+                </div>
+
+                <button
+                    type="submit"
+                    class="w-full rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-xs font-bold py-2.5 px-4 shadow-sm transition"
+                >
+                    <?= $adaWorkLogHariIni ? 'Perbarui Log' : 'Simpan Log' ?>
+                </button>
+            </form>
         <?php endif; ?>
     </section>
 
