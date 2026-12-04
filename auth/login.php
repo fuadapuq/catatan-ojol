@@ -1,9 +1,11 @@
 <?php
 require_once __DIR__ . '/../config/koneksi.php';
 
-// Jika sudah login, langsung arahkan ke beranda
+// Jika sudah login, arahkan sesuai role
 if (!empty($_SESSION['user_id'])) {
-    header('Location: ../index.php');
+    $roleAktif = (string) ($_SESSION['user_role'] ?? 'driver');
+    $redirectSudahLogin = ($roleAktif === 'admin') ? '../admin/index.php' : '../index.php';
+    header('Location: ' . $redirectSudahLogin);
     exit;
 }
 
@@ -19,7 +21,13 @@ if (!empty($_SESSION['flash_success'])) {
     unset($_SESSION['flash_success']);
 }
 
+// Ambil flash message error (misalnya jika akun dinonaktifkan oleh Admin)
 $error = '';
+if (!empty($_SESSION['flash_error'])) {
+    $error = (string) $_SESSION['flash_error'];
+    unset($_SESSION['flash_error']);
+}
+
 $email = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -35,17 +43,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Format email tidak valid.';
     } else {
         try {
-            $stmt = $pdo->prepare('SELECT id, nama, email, password FROM users WHERE email = :email LIMIT 1');
+            $stmt = $pdo->prepare(
+                'SELECT id, nama, email, password, role, linked_driver_id, status
+                 FROM users
+                 WHERE email = :email
+                 LIMIT 1'
+            );
             $stmt->execute([':email' => $email]);
             $user = $stmt->fetch();
 
             if ($user && password_verify($password, $user['password'])) {
-                session_regenerate_id(true);
-                $_SESSION['user_id']   = (int) $user['id'];
-                $_SESSION['user_nama'] = $user['nama'];
+                if (($user['status'] ?? '') !== 'aktif') {
+                    $error = 'Akun Anda sedang dinonaktifkan oleh Admin.';
+                } else {
+                    session_regenerate_id(true);
+                    $_SESSION['user_id']          = (int) $user['id'];
+                    $_SESSION['user_nama']        = (string) $user['nama'];
+                    $_SESSION['user_role']        = (string) $user['role'];
+                    $_SESSION['linked_driver_id'] = $user['linked_driver_id'] !== null
+                        ? (int) $user['linked_driver_id']
+                        : null;
 
-                header('Location: ../index.php');
-                exit;
+                    $redirectTarget = ($user['role'] === 'admin')
+                        ? '../admin/index.php'
+                        : '../index.php';
+
+                    header('Location: ' . $redirectTarget);
+                    exit;
+                }
             } else {
                 $error = 'Email atau password salah.';
             }

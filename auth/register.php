@@ -1,9 +1,11 @@
 <?php
 require_once __DIR__ . '/../config/koneksi.php';
 
-// Jika sudah login, langsung arahkan ke beranda
+// Jika sudah login, arahkan sesuai role
 if (!empty($_SESSION['user_id'])) {
-    header('Location: ../index.php');
+    $roleAktif = (string) ($_SESSION['user_role'] ?? 'driver');
+    $redirectSudahLogin = ($roleAktif === 'admin') ? '../admin/index.php' : '../index.php';
+    header('Location: ' . $redirectSudahLogin);
     exit;
 }
 
@@ -12,20 +14,55 @@ if (empty($_SESSION['csrf_token'])) {
     $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
 }
 
-$errors = [];
-$nama   = '';
-$email  = '';
+/**
+ * Generate kode tautan unik berformat OJOL-XXXX untuk driver baru.
+ */
+function generate_driver_kode_tautan(PDO $pdo): string
+{
+    $chars   = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    $maxIdx  = strlen($chars) - 1;
+    $stmtCek = $pdo->prepare('SELECT id FROM users WHERE kode_tautan = ? LIMIT 1');
+
+    for ($attempt = 0; $attempt < 50; $attempt++) {
+        $suffix = '';
+        for ($i = 0; $i < 4; $i++) {
+            $suffix .= $chars[random_int(0, $maxIdx)];
+        }
+        $kode = 'OJOL-' . $suffix;
+
+        $stmtCek->execute([$kode]);
+        if (!$stmtCek->fetch()) {
+            return $kode;
+        }
+    }
+
+    throw new RuntimeException('Gagal menghasilkan kode tautan unik.');
+}
+
+$errors          = [];
+$nama            = '';
+$email           = '';
+$role            = 'driver';
+$kodeTautanInput = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $csrfToken          = $_POST['csrf_token'] ?? '';
+    $role               = trim((string) ($_POST['role'] ?? 'driver'));
     $nama               = trim((string) ($_POST['nama'] ?? ''));
     $email              = strtolower(trim((string) ($_POST['email'] ?? '')));
     $password           = (string) ($_POST['password'] ?? '');
     $konfirmasiPassword = (string) ($_POST['konfirmasi_password'] ?? '');
+    $kodeTautanInput    = strtoupper(trim((string) ($_POST['kode_tautan'] ?? '')));
 
     if (!hash_equals($_SESSION['csrf_token'], $csrfToken)) {
         $errors[] = 'Sesi formulir tidak valid. Silakan muat ulang halaman dan coba lagi.';
     } else {
+        // Validasi role secara ketat: hanya driver atau pasangan (JANGAN izinkan admin)
+        if (!in_array($role, ['driver', 'pasangan'], true)) {
+            $errors[] = 'Pilihan peran tidak valid.';
+            $role = 'driver';
+        }
+
         if ($nama === '') {
             $errors[] = 'Nama lengkap wajib diisi.';
         } elseif (strlen($nama) > 100) {
@@ -52,7 +89,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $errors[] = 'Konfirmasi password tidak cocok.';
         }
 
-        // Cek apakah email sudah terdaftar
+        if ($role === 'pasangan' && $kodeTautanInput === '') {
+            $errors[] = 'Kode Tautan Driver wajib diisi untuk akun Pasangan / Istri.';
+        }
+
+        // Validasi database: cek duplikasi email & validitas kode tautan driver (jika pasangan)
         if (empty($errors)) {
             try {
                 $stmtCek = $pdo->prepare('SELECT id FROM users WHERE email = :email LIMIT 1');
@@ -61,30 +102,63 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 if ($stmtCek->fetch()) {
                     $errors[] = 'Email sudah terdaftar. Silakan gunakan email lain atau langsung masuk.';
                 } else {
-                    $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
-                    $targetHarian   = 150000;
+                    $kodeTautanSimpan = null;
+                    $linkedDriverId   = null;
+                    $targetHarian     = 150000;
 
-                    $stmtInsert = $pdo->prepare(
-                        'INSERT INTO users (nama, email, password, target_harian)
-                         VALUES (:nama, :email, :password, :target_harian)'
-                    );
-                    $stmtInsert->execute([
-                        ':nama'          => $nama,
-                        ':email'         => $email,
-                        ':password'      => $hashedPassword,
-                        ':target_harian' => $targetHarian,
-                    ]);
+                    if ($role === 'driver') {
+                        $kodeTautanSimpan = generate_driver_kode_tautan($pdo);
+                        $linkedDriverId   = null;
+                        $targetHarian     = 150000;
+                    } else {
+                        // Cek kode tautan milik driver aktif
+                        $stmtDriver = $pdo->prepare(
+                            "SELECT id FROM users
+                             WHERE kode_tautan = :kode AND role = 'driver' AND status = 'aktif'
+                             LIMIT 1"
+                        );
+                        $stmtDriver->execute([':kode' => $kodeTautanInput]);
+                        $driverCocok = $stmtDriver->fetch();
 
-                    $_SESSION['flash_success'] = 'Pendaftaran berhasil! Silakan masuk dengan akun Anda.';
-                    header('Location: login.php');
-                    exit;
+                        if (!$driverCocok) {
+                            $errors[] = 'Kode Tautan Driver tidak ditemukan atau akun driver sedang tidak aktif.';
+                        } else {
+                            $linkedDriverId   = (int) $driverCocok['id'];
+                            $kodeTautanSimpan = null;
+                            $targetHarian     = 0;
+                        }
+                    }
+
+                    if (empty($errors)) {
+                        $hashedPassword = password_hash($password, PASSWORD_DEFAULT);
+
+                        $stmtInsert = $pdo->prepare(
+                            "INSERT INTO users (nama, email, password, role, kode_tautan, linked_driver_id, status, target_harian)
+                             VALUES (:nama, :email, :password, :role, :kode_tautan, :linked_driver_id, 'aktif', :target_harian)"
+                        );
+                        $stmtInsert->execute([
+                            ':nama'             => $nama,
+                            ':email'            => $email,
+                            ':password'         => $hashedPassword,
+                            ':role'             => $role,
+                            ':kode_tautan'      => $kodeTautanSimpan,
+                            ':linked_driver_id' => $linkedDriverId,
+                            ':target_harian'    => $targetHarian,
+                        ]);
+
+                        $_SESSION['flash_success'] = 'Pendaftaran berhasil! Silakan masuk dengan akun Anda.';
+                        header('Location: login.php');
+                        exit;
+                    }
                 }
-            } catch (PDOException $ex) {
+            } catch (Throwable $ex) {
                 $errors[] = 'Terjadi kesalahan saat menyimpan data. Silakan coba beberapa saat lagi.';
             }
         }
     }
 }
+
+$isPasangan = ($role === 'pasangan');
 ?>
 <!DOCTYPE html>
 <html lang="id">
@@ -106,7 +180,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 </svg>
             </div>
             <h1 class="text-2xl font-bold tracking-tight text-gray-900">CATATAN OJOL</h1>
-            <p class="text-sm text-gray-500 mt-1">Buat akun untuk mulai catat penghasilan harian</p>
+            <p class="text-sm text-gray-500 mt-1">Buat akun untuk mulai catat atau pantau penghasilan</p>
         </div>
 
         <!-- Card -->
@@ -126,6 +200,64 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
             <form method="POST" action="register.php" class="space-y-4" novalidate>
                 <input type="hidden" name="csrf_token" value="<?= e($_SESSION['csrf_token']) ?>">
+
+                <!-- Pilihan Peran (Role) -->
+                <div>
+                    <span class="block text-sm font-medium text-gray-700 mb-2">Daftar Sebagai</span>
+                    <div class="grid grid-cols-2 gap-2.5">
+                        <label
+                            id="card-role-driver"
+                            class="cursor-pointer rounded-xl border p-3 transition flex flex-col gap-1 <?= !$isPasangan ? 'border-green-600 bg-green-50 text-green-800 ring-2 ring-green-600/20' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50' ?>"
+                        >
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-sm font-bold">Driver Ojol</span>
+                                <input
+                                    type="radio"
+                                    name="role"
+                                    value="driver"
+                                    id="role_driver"
+                                    <?= !$isPasangan ? 'checked' : '' ?>
+                                    class="accent-green-600 w-4 h-4"
+                                >
+                            </div>
+                            <span class="text-[11px] leading-snug text-gray-500">Catat penghasilan &amp; pengeluaran harian</span>
+                        </label>
+
+                        <label
+                            id="card-role-pasangan"
+                            class="cursor-pointer rounded-xl border p-3 transition flex flex-col gap-1 <?= $isPasangan ? 'border-green-600 bg-green-50 text-green-800 ring-2 ring-green-600/20' : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50' ?>"
+                        >
+                            <div class="flex items-center justify-between gap-2">
+                                <span class="text-sm font-bold">Pasangan / Istri</span>
+                                <input
+                                    type="radio"
+                                    name="role"
+                                    value="pasangan"
+                                    id="role_pasangan"
+                                    <?= $isPasangan ? 'checked' : '' ?>
+                                    class="accent-green-600 w-4 h-4"
+                                >
+                            </div>
+                            <span class="text-[11px] leading-snug text-gray-500">Mode Pantau laporan driver</span>
+                        </label>
+                    </div>
+                </div>
+
+                <!-- Input Kode Tautan Driver (Muncul hanya jika Pasangan dipilih) -->
+                <div id="wrap-kode-tautan" class="<?= $isPasangan ? '' : 'hidden' ?>">
+                    <label for="kode_tautan" class="block text-sm font-medium text-gray-700 mb-1.5">Kode Tautan Driver</label>
+                    <input
+                        type="text"
+                        id="kode_tautan"
+                        name="kode_tautan"
+                        value="<?= e($kodeTautanInput) ?>"
+                        maxlength="12"
+                        <?= $isPasangan ? 'required' : '' ?>
+                        placeholder="Contoh: OJOL-4829"
+                        class="w-full rounded-xl border border-gray-300 bg-white px-4 py-3 text-base font-mono uppercase tracking-wider text-gray-900 placeholder-gray-400 focus:border-green-600 focus:ring-2 focus:ring-green-600/20 focus:outline-none transition"
+                    >
+                    <p class="text-xs text-gray-500 mt-1">Minta kode tautan dari akun Driver Ojol yang ingin Anda pantau.</p>
+                </div>
 
                 <div>
                     <label for="nama" class="block text-sm font-medium text-gray-700 mb-1.5">Nama Lengkap</label>
@@ -218,15 +350,52 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     </main>
 
     <script>
-        document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
-            btn.addEventListener('click', function () {
-                var target = document.getElementById(btn.getAttribute('data-toggle-password'));
-                if (!target) return;
-                var isPassword = target.type === 'password';
-                target.type = isPassword ? 'text' : 'password';
-                btn.textContent = isPassword ? 'Tutup' : 'Lihat';
+        (function () {
+            var radioDriver   = document.getElementById('role_driver');
+            var radioPasangan = document.getElementById('role_pasangan');
+            var cardDriver    = document.getElementById('card-role-driver');
+            var cardPasangan  = document.getElementById('card-role-pasangan');
+            var wrapKode      = document.getElementById('wrap-kode-tautan');
+            var inputKode     = document.getElementById('kode_tautan');
+
+            function syncRoleUI() {
+                var isPasangan = radioPasangan && radioPasangan.checked;
+
+                if (cardDriver && cardPasangan) {
+                    if (isPasangan) {
+                        cardPasangan.className = 'cursor-pointer rounded-xl border p-3 transition flex flex-col gap-1 border-green-600 bg-green-50 text-green-800 ring-2 ring-green-600/20';
+                        cardDriver.className   = 'cursor-pointer rounded-xl border p-3 transition flex flex-col gap-1 border-gray-200 bg-white text-gray-700 hover:bg-gray-50';
+                    } else {
+                        cardDriver.className   = 'cursor-pointer rounded-xl border p-3 transition flex flex-col gap-1 border-green-600 bg-green-50 text-green-800 ring-2 ring-green-600/20';
+                        cardPasangan.className = 'cursor-pointer rounded-xl border p-3 transition flex flex-col gap-1 border-gray-200 bg-white text-gray-700 hover:bg-gray-50';
+                    }
+                }
+
+                if (wrapKode && inputKode) {
+                    if (isPasangan) {
+                        wrapKode.classList.remove('hidden');
+                        inputKode.setAttribute('required', 'required');
+                    } else {
+                        wrapKode.classList.add('hidden');
+                        inputKode.removeAttribute('required');
+                    }
+                }
+            }
+
+            if (radioDriver) radioDriver.addEventListener('change', syncRoleUI);
+            if (radioPasangan) radioPasangan.addEventListener('change', syncRoleUI);
+            syncRoleUI();
+
+            document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
+                btn.addEventListener('click', function () {
+                    var target = document.getElementById(btn.getAttribute('data-toggle-password'));
+                    if (!target) return;
+                    var isPassword = target.type === 'password';
+                    target.type = isPassword ? 'text' : 'password';
+                    btn.textContent = isPassword ? 'Tutup' : 'Lihat';
+                });
             });
-        });
+        })();
     </script>
 </body>
 </html>

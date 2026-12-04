@@ -11,8 +11,17 @@ CREATE TABLE IF NOT EXISTS `users` (
     `nama` VARCHAR(100) NOT NULL,
     `email` VARCHAR(100) NOT NULL UNIQUE,
     `password` VARCHAR(255) NOT NULL,
+    `role` ENUM('admin', 'driver', 'pasangan') NOT NULL DEFAULT 'driver',
+    `kode_tautan` VARCHAR(12) NULL UNIQUE,
+    `linked_driver_id` INT NULL,
+    `status` ENUM('aktif', 'nonaktif') NOT NULL DEFAULT 'aktif',
     `target_harian` INT DEFAULT 150000,
-    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    `created_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    INDEX `idx_users_role_status` (`role`, `status`),
+    INDEX `idx_users_linked_driver` (`linked_driver_id`),
+    CONSTRAINT `fk_users_linked_driver`
+        FOREIGN KEY (`linked_driver_id`) REFERENCES `users`(`id`)
+        ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- 2. Tabel categories
