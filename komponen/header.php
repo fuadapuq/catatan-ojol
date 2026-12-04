@@ -12,6 +12,7 @@ $titleText = (isset($page_title) && $page_title !== '')
     <title><?= e($titleText) ?></title>
     <link rel="manifest" href="manifest.json">
     <script src="https://cdn.tailwindcss.com"></script>
+    <?php require_once __DIR__ . '/theme_head.php'; ?>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body class="bg-gray-100 text-gray-800 antialiased">

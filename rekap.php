@@ -1058,6 +1058,26 @@ require_once __DIR__ . '/komponen/header.php';
             return String(val);
         }
 
+        function getChartPalette(isDark) {
+            return isDark
+                ? {
+                    tickColor: '#cbd5e1',
+                    legendColor: '#e2e8f0',
+                    gridColor: 'rgba(148, 163, 184, 0.18)',
+                    doughnutBorder: '#1e293b'
+                }
+                : {
+                    tickColor: '#6b7280',
+                    legendColor: '#374151',
+                    gridColor: '#f3f4f6',
+                    doughnutBorder: '#ffffff'
+                };
+        }
+
+        var initialPalette = getChartPalette(document.documentElement.classList.contains('dark'));
+        var barChartInstance = null;
+        var doughnutChartInstance = null;
+
         // 1. Bar Chart: Pemasukan vs Pengeluaran
         var barCanvas = document.getElementById('chartBarKeuangan');
         if (barCanvas) {
@@ -1087,7 +1107,7 @@ require_once __DIR__ . '/komponen/header.php';
                     }
                 ];
 
-            new Chart(barCanvas, {
+            barChartInstance = new Chart(barCanvas, {
                 type: 'bar',
                 data: {
                     labels: dataCfg.barLabels,
@@ -1101,6 +1121,7 @@ require_once __DIR__ . '/komponen/header.php';
                             display: !isHarian,
                             position: 'bottom',
                             labels: {
+                                color: initialPalette.legendColor,
                                 boxWidth: 12,
                                 usePointStyle: true,
                                 pointStyle: 'circle',
@@ -1119,12 +1140,16 @@ require_once __DIR__ . '/komponen/header.php';
                     scales: {
                         x: {
                             grid: { display: false },
-                            ticks: { font: { size: 10 } }
+                            ticks: {
+                                color: initialPalette.tickColor,
+                                font: { size: 10 }
+                            }
                         },
                         y: {
                             beginAtZero: true,
-                            grid: { color: '#f3f4f6' },
+                            grid: { color: initialPalette.gridColor },
                             ticks: {
+                                color: initialPalette.tickColor,
                                 font: { size: 10 },
                                 callback: function (value) {
                                     return formatAxisSingkat(value);
@@ -1139,7 +1164,7 @@ require_once __DIR__ . '/komponen/header.php';
         // 2. Doughnut Chart: Distribusi Pengeluaran per Kategori
         var doughnutCanvas = document.getElementById('chartDoughnutPengeluaran');
         if (doughnutCanvas && dataCfg.doughnutData && dataCfg.doughnutData.length > 0) {
-            new Chart(doughnutCanvas, {
+            doughnutChartInstance = new Chart(doughnutCanvas, {
                 type: 'doughnut',
                 data: {
                     labels: dataCfg.doughnutLabels,
@@ -1148,7 +1173,7 @@ require_once __DIR__ . '/komponen/header.php';
                             data: dataCfg.doughnutData,
                             backgroundColor: dataCfg.doughnutColors,
                             borderWidth: 2,
-                            borderColor: '#ffffff',
+                            borderColor: initialPalette.doughnutBorder,
                             hoverOffset: 6
                         }
                     ]
@@ -1173,6 +1198,35 @@ require_once __DIR__ . '/komponen/header.php';
                 }
             });
         }
+
+        // Perbarui warna grafik secara langsung saat tema berubah tanpa reload
+        window.addEventListener('catatan-ojol-theme-change', function (evt) {
+            var isDark = !!(evt && evt.detail && evt.detail.isDark);
+            var pal = getChartPalette(isDark);
+
+            if (barChartInstance) {
+                if (barChartInstance.options.plugins && barChartInstance.options.plugins.legend && barChartInstance.options.plugins.legend.labels) {
+                    barChartInstance.options.plugins.legend.labels.color = pal.legendColor;
+                }
+                if (barChartInstance.options.scales && barChartInstance.options.scales.x && barChartInstance.options.scales.x.ticks) {
+                    barChartInstance.options.scales.x.ticks.color = pal.tickColor;
+                }
+                if (barChartInstance.options.scales && barChartInstance.options.scales.y) {
+                    if (barChartInstance.options.scales.y.ticks) {
+                        barChartInstance.options.scales.y.ticks.color = pal.tickColor;
+                    }
+                    if (barChartInstance.options.scales.y.grid) {
+                        barChartInstance.options.scales.y.grid.color = pal.gridColor;
+                    }
+                }
+                barChartInstance.update();
+            }
+
+            if (doughnutChartInstance && doughnutChartInstance.data && doughnutChartInstance.data.datasets && doughnutChartInstance.data.datasets[0]) {
+                doughnutChartInstance.data.datasets[0].borderColor = pal.doughnutBorder;
+                doughnutChartInstance.update();
+            }
+        });
     })();
 </script>
 
