@@ -208,7 +208,7 @@ require_once __DIR__ . '/komponen/header.php';
                 </div>
                 <!-- Pilihan Cepat Nominal -->
                 <div class="grid grid-cols-4 gap-2 mt-2.5">
-                    <button type="button" data-quick-nominal="10000" class="py-1.5 px-2 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-green-50 hover:text-green-700 text-gray-700 transition">10rb</button>
+                    <button type="button" data-quick-nominal="10000" class="py-1.5 px-2 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-green-50 hover:text-green-700 text-gray-700 transition">8rb</button>
                     <button type="button" data-quick-nominal="20000" class="py-1.5 px-2 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-green-50 hover:text-green-700 text-gray-700 transition">20rb</button>
                     <button type="button" data-quick-nominal="50000" class="py-1.5 px-2 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-green-50 hover:text-green-700 text-gray-700 transition">50rb</button>
                     <button type="button" data-quick-nominal="100000" class="py-1.5 px-2 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-green-50 hover:text-green-700 text-gray-700 transition">100rb</button>
